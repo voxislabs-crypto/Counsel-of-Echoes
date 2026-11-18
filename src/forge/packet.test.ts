@@ -172,3 +172,63 @@ test("mock review distinguishes the three outcomes and rejects a stale report", 
     /Stale artifacts/
   );
 });
+
+test("review history is optional and cannot authorize promotion", () => {
+  const report = {
+    schema_version: 1,
+    packet_id: "pkt_example_council_001",
+    source_run_id: "run_example_council_001",
+    task_id: "20260101-000000-example",
+    attempt_ids: ["20260101-000000-example:IMPLEMENT:1"],
+    repository: "X:\\Example\\fixture",
+    base_commit: null,
+    branch: null,
+    workspace_path: null,
+    developer: "stub",
+    filesystem_boundary: "A Git worktree is not an OS security boundary.",
+    files_created: [],
+    files_modified: [],
+    diff_path: null,
+    diff_excerpt: "",
+    verification_status: "not_run",
+    commands: [],
+    repair_attempts: 0,
+    errors: [],
+    remaining_risks: [],
+    promotion_performed: false,
+    fallback_authorized: false,
+    review_mode: "council_review",
+    review_history: [{
+      schema_version: 1,
+      kind: "review",
+      recorded_at: "2026-11-17T00:00:00Z",
+      verdict_id: "verdict_history_0001",
+      packet_id: "pkt_example_council_001",
+      source_run_id: "run_example_council_001",
+      task_id: "20260101-000000-example",
+      attempt_id: "20260101-000000-example:IMPLEMENT:1",
+      review_mode: "council_review",
+      status: "changes_requested",
+      seat_notes: ["Analyst cited greeting.py."],
+      requested_corrections: ["Replace the stub return value."],
+      repair_attempt_id: null,
+      developer: "stub",
+      developer_model: null,
+      execution_result: "not_run",
+      verification_status: "not_run",
+      diff_excerpt: "",
+      correction_applied: false,
+      subsequent_review: false,
+      promotion_performed: false,
+      execution_notes: ["Review recorded."]
+    }]
+  };
+  executionReportSchema.parse(report);
+  assert.throws(
+    () => executionReportSchema.parse({
+      ...report,
+      review_history: [{ ...report.review_history[0], promotion_performed: true }]
+    }),
+    /promotion_performed/
+  );
+});
