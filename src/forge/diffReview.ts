@@ -19,6 +19,11 @@ export { buildSeatFindingPrompt };
 
 const REQUIRED_SEATS = REVIEW_SEAT_IDS;
 
+export type CitationRecord = {
+  supplied: string;
+  resolved: string;
+};
+
 export type SeatFinding = {
   seat_id: ReviewSeatId;
   status: "approve" | "changes_requested" | "blocked";
@@ -27,6 +32,7 @@ export type SeatFinding = {
   note: string;
   risks: string[];
   assumptions: string[];
+  citation_records?: CitationRecord[];
 };
 
 type ChamberProvider = {
@@ -37,14 +43,12 @@ type ChamberProvider = {
 
 export function filesInDiff(diff: string): string[] {
   const found = new Set<string>();
-  for (const match of diff.matchAll(/^diff --git a\/(.+?) b\/(.+)$/gm)) {
-    const name = match[2].trim();
-    if (name && name !== "/dev/null") found.add(name.replace(/\\/g, "/"));
-  }
-  for (const match of diff.matchAll(/^\+\+\+ b\/(.+)$/gm)) {
-    const name = match[1].trim();
-    if (name && name !== "/dev/null") found.add(name.replace(/\\/g, "/"));
-  }
+  const add = (name: string) => {
+    const canonical = safeRelative(name);
+    if (canonical) found.add(canonical);
+  };
+  for (const match of diff.matchAll(/^diff --git a\/(.+?) b\/(.+)$/gm)) add(match[2]);
+  for (const match of diff.matchAll(/^\+\+\+ b\/(.+)$/gm)) add(match[1]);
   return [...found];
 }
 
@@ -125,16 +129,26 @@ export async function examineWithProvider(provider: CouncilProvider, diff: strin
 export function parseSeatFinding(seatId: ReviewSeatId, text: string, diff: string): SeatFinding | null {
   const draft = readSeatFinding(seatId, text);
   if (!draft) return null;
-  const finding: SeatFinding = {
+  const diffFiles = filesInDiff(diff);
+  const citationRecords: CitationRecord[] = [];
+  const files: string[] = [];
+  for (const supplied of draft.files_cited) {
+    const resolved = resolveCitation(supplied, diffFiles);
+    if (!resolved) return null;
+    citationRecords.push({ supplied, resolved });
+    if (!files.includes(resolved)) files.push(resolved);
+  }
+  if (files.length === 0) return null;
+  return {
     seat_id: draft.seat_id,
     status: draft.status,
-    files_cited: draft.files_cited,
+    files_cited: files,
     corrections: draft.corrections,
     note: draft.summary.slice(0, 500),
     risks: draft.risks,
-    assumptions: draft.assumptions
+    assumptions: draft.assumptions,
+    citation_records: citationRecords
   };
-  return findingIsValid(finding, filesInDiff(diff)) ? finding : null;
 }
 
 function verdictFromFindings(
@@ -178,15 +192,39 @@ function verdictFromFindings(
 function describeFinding(finding: SeatFinding): string {
   const risks = finding.risks.length > 0 ? ` Risks: ${finding.risks.join("; ")}.` : "";
   const assumptions = finding.assumptions.length > 0 ? ` Assumptions: ${finding.assumptions.join("; ")}.` : "";
-  return `${finding.seat_id}: ${finding.note || finding.status}. Cited ${finding.files_cited.join(", ")}.${risks}${assumptions}`;
+  const supplied = (finding.citation_records ?? [])
+    .filter((record) => record.supplied !== record.resolved)
+    .map((record) => `${record.supplied} -> ${record.resolved}`);
+  const suppliedNote = supplied.length > 0 ? ` Supplied citations: ${supplied.join("; ")}.` : "";
+  return `${finding.seat_id}: ${finding.note || finding.status}. Cited ${finding.files_cited.join(", ")}.${suppliedNote}${risks}${assumptions}`;
 }
 
 function findingIsValid(finding: SeatFinding, diffFiles: string[]): boolean {
   if (finding.files_cited.length === 0) return false;
-  const known = new Set(diffFiles.map(normalize));
-  return finding.files_cited.every((file) => known.has(normalize(file)));
+  return finding.files_cited.every((file) => resolveCitation(file, diffFiles) !== null);
 }
 
-function normalize(file: string): string {
-  return file.replace(/\\/g, "/").replace(/^\.\//, "");
+export function resolveCitation(supplied: string, diffFiles: string[]): string | null {
+  const known = new Set(diffFiles.map((file) => safeRelative(file)).filter((file): file is string => file !== null));
+  const direct = safeRelative(supplied);
+  if (!direct) return null;
+  if (known.has(direct)) return direct;
+  const prefixed = direct.match(/^[ab]\/(.+)$/);
+  if (!prefixed) return null;
+  const stripped = safeRelative(prefixed[1]);
+  if (!stripped || stripped === direct || !known.has(stripped)) return null;
+  return stripped;
+}
+
+function safeRelative(file: string): string | null {
+  const trimmed = file.trim().replace(/\\/g, "/");
+  if (!trimmed || trimmed.startsWith("/") || trimmed.startsWith("//") || /^[A-Za-z]:/.test(trimmed)) return null;
+  const kept: string[] = [];
+  for (const part of trimmed.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === ".." || part.includes("\0")) return null;
+    kept.push(part);
+  }
+  if (kept.length === 0) return null;
+  return kept.join("/");
 }

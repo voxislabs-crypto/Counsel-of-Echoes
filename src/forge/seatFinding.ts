@@ -98,10 +98,10 @@ function citedFiles(findings: Array<{ files_cited: string[] }>): string[] {
   const files: string[] = [];
   for (const finding of findings) {
     for (const file of finding.files_cited) {
-      const normalized = file.replace(/\\/g, "/").replace(/^\.\//, "").trim();
-      if (!normalized || seen.has(normalized)) continue;
-      seen.add(normalized);
-      files.push(normalized);
+      const supplied = file.trim();
+      if (!supplied || seen.has(supplied)) continue;
+      seen.add(supplied);
+      files.push(supplied);
     }
   }
   return files;

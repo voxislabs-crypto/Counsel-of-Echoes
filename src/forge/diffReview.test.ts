@@ -300,6 +300,78 @@ test("three valid seat-finding contracts produce a council verdict and do not pr
   assert.match(verdict.compliance_notes[0], /does not authorize promotion/);
 });
 
+test("git diff prefixes resolve only to a file the diff names", async () => {
+  const greeting = diffExcerpt("greeting.py");
+  assert.deepEqual(cited("greeting.py", greeting)?.files_cited, ["greeting.py"]);
+  const prefixed = cited("b/greeting.py", greeting);
+  assert.deepEqual(prefixed?.files_cited, ["greeting.py"]);
+  assert.deepEqual(prefixed?.citation_records, [{ supplied: "b/greeting.py", resolved: "greeting.py" }]);
+  assert.deepEqual(cited("a/greeting.py", greeting)?.files_cited, ["greeting.py"]);
+  assert.deepEqual(cited("src\\pkg\\app.py", diffExcerpt("src/pkg/app.py"))?.files_cited, ["src/pkg/app.py"]);
+  const nested = diffExcerpt("src/pkg/greeting.py");
+  assert.deepEqual(cited("./src/pkg/greeting.py", nested)?.files_cited, ["src/pkg/greeting.py"]);
+  assert.deepEqual(cited("b/src/pkg/greeting.py", nested)?.files_cited, ["src/pkg/greeting.py"]);
+
+  for (const rejected of [
+    "/tmp/greeting.py",
+    "C:\\greeting.py",
+    "C:/greeting.py",
+    "\\\\server\\share\\greeting.py",
+    "../greeting.py",
+    "src/../../greeting.py",
+    "b/../greeting.py",
+    "other.py",
+    "docs/greeting.py",
+    "greeting.py.bak",
+    "mygreeting.py",
+    "b/b/greeting.py"
+  ]) {
+    assert.equal(cited(rejected, greeting), null, rejected);
+  }
+
+  const directoryNamedB = "diff --git a/b/greeting.py b/b/greeting.py\n+++ b/b/greeting.py\n+line\n";
+  assert.deepEqual(cited("b/greeting.py", directoryNamedB)?.files_cited, ["b/greeting.py"]);
+  assert.equal(cited("greeting.py", directoryNamedB), null);
+
+  const renamed = "diff --git a/old.py b/new.py\n--- a/old.py\n+++ b/new.py\n+line\n";
+  assert.equal(cited("a/old.py", renamed), null);
+  assert.deepEqual(cited("b/new.py", renamed)?.files_cited, ["new.py"]);
+
+  const packet = JSON.parse(await readFile(path.join(examples, "implementation-packet.json"), "utf8"));
+  const report = JSON.parse(await readFile(path.join(examples, "execution-report.json"), "utf8"));
+  report.diff_excerpt = greeting;
+  const verdict = await reviewDiff({
+    packet,
+    report,
+    providers: realSeats,
+    examine: async (seatId, diff) => parseSeatFinding(seatId, JSON.stringify(contract(seatId, {
+      findings: [{
+        statement: "The diff adds value.",
+        files_cited: [seatId === "claude" ? "b/greeting.py" : "greeting.py"],
+        evidence: ["return hello"]
+      }]
+    })), diff)
+  });
+  assert.equal(verdict.review_mode, "council_review");
+  assert.equal(verdict.status, "approve");
+  assert.equal(verdict.authorizes_promotion, false);
+  assert.match(verdict.compliance_notes.join("\n"), /Supplied citations: b\/greeting\.py -> greeting\.py/);
+});
+
+function diffExcerpt(file: string): string {
+  return `diff --git a/${file} b/${file}\n+++ b/${file}\n+line\n`;
+}
+
+function cited(file: string, diff: string) {
+  return parseSeatFinding("gpt", JSON.stringify(contract("gpt", {
+    findings: [{
+      statement: "Reviewed the named file.",
+      files_cited: [file],
+      evidence: ["the diff names it"]
+    }]
+  })), diff);
+}
+
 function fakeProvider(respond: () => Promise<string>): CouncilProvider {
   return {
     agentId: "gpt",
