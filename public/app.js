@@ -1,11 +1,23 @@
+import { mountConversation } from "./conversation.js";
 import { FAILED_COPY, initialSeatCard, reduceSeatCard, WAITING_COPY } from "./seatState.js";
 
 const state = {
   runId: null,
   socket: null,
   agents: new Map(),
-  config: null
+  config: null,
+  seenEvents: new Set()
 };
+
+const chamberView = document.querySelector("#chamber-view");
+const conversationView = document.querySelector("#conversation-view");
+const showChamber = document.querySelector("#show-chamber");
+const showConversation = document.querySelector("#show-conversation");
+const conversationUi = mountConversation({
+  openRun: (runId) => {
+    void openRun(runId);
+  }
+});
 
 const runtimeMode = document.querySelector("#runtime-mode");
 const modeSelect = document.querySelector("#mode");
@@ -30,9 +42,24 @@ async function initialize() {
   const configResponse = await fetch("/api/config");
   state.config = await configResponse.json();
   modeSelect.value = state.config.providerMode;
+  conversationUi.setProviderMode(state.config.providerMode);
   syncModeUI();
   renderAgentCards(visibleAgents());
   connectSocket();
+  showView(window.location.hash === "#conversation" ? "conversation" : "chamber");
+}
+
+showChamber?.addEventListener("click", () => showView("chamber"));
+showConversation?.addEventListener("click", () => showView("conversation"));
+
+function showView(name) {
+  const conversation = name === "conversation";
+  chamberView?.classList.toggle("hidden", conversation);
+  if (chamberView) chamberView.hidden = conversation;
+  conversationView?.classList.toggle("hidden", !conversation);
+  if (conversationView) conversationView.hidden = !conversation;
+  showChamber?.classList.toggle("active", !conversation);
+  showConversation?.classList.toggle("active", conversation);
 }
 
 modeSelect.addEventListener("change", () => {
@@ -155,7 +182,25 @@ function renderAgentCards(agents) {
   }
 }
 
+async function openRun(runId) {
+  showView("chamber");
+  const response = await fetch(`/api/runs/${runId}`);
+  if (!response.ok) {
+    addEventCard("Run unavailable", "The deliberation record could not be loaded.");
+    return;
+  }
+
+  const run = await response.json();
+  resetRunState();
+  state.runId = run.runId;
+  for (const event of run.events ?? []) handleEvent(event);
+  state.socket?.send(JSON.stringify({ type: "subscribe", runId: run.runId }));
+}
+
 function handleEvent(event) {
+  if (event.eventId && state.seenEvents.has(event.eventId)) return;
+  if (event.eventId) state.seenEvents.add(event.eventId);
+
   switch (event.type) {
     case "route.selected":
       addEventCard("Route selected", `${event.payload.providers.map((provider) => `${provider.agentId}:${provider.mode}`).join(" | ")}`);
@@ -298,6 +343,7 @@ function addEventCard(title, text) {
 }
 
 function resetRunState() {
+  state.seenEvents.clear();
   eventsElement.innerHTML = "";
   verdictTitle.textContent = "Awaiting a run";
   verdictBody.innerHTML = "<p>The final synthesis will appear here once the chamber resolves its first pass.</p>";

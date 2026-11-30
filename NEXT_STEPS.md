@@ -70,9 +70,12 @@ Code reading is not a research adapter. A run can set `lens` to `code` and paste
 
 ## Routing
 
-1. Add a lightweight router so simple prompts do not wake the full council.
-2. Route high-ambiguity, high-risk, or conflict-heavy prompts into the full chamber.
-3. Log router decisions so they can be audited against eval outcomes.
+The conversation surface is the lightweight router. Ordinary messages stay on one model. Two or more decision signals, or a choice between alternatives, ask for confirmation before the chamber starts. An explicit request convenes the council immediately and links the run to the thread. Set `COE_CONVERSATION_ROUTER=explicit-only` to skip the offer. Decisions are stored on the conversation as `route.decided` events. The chamber form still always starts a full run.
+
+Still open:
+
+1. Score router decisions against eval outcomes.
+2. Let a thread show the resolution trace without switching to the chamber. The thread can already open the run there.
 
 ## UI
 
@@ -85,6 +88,27 @@ Code reading is not a research adapter. A run can set `lens` to `code` and paste
 Voxis is a localhost context sidecar, not a seat. In ollama mode the orchestrator fetches one context block per seat before proposals, injects it into that seat's system prompt, and after synthesis fires a non-blocking `POST /api/internal/round`. Critique and synthesis do not call Voxis. A down sidecar yields empty context and the round still finishes.
 
 Bind seats with `VOXIS_SEAT_GPT`, `VOXIS_SEAT_CLAUDE`, and `VOXIS_SEAT_GROK` on the Voxis process. CoE reads `VOXIS_URL` (default `http://127.0.0.1:3101`). Set `VOXIS_CONTEXT=false` to skip the sidecar.
+
+## Voxis dual-regulator boundary
+
+Voxis has two supervisory processes of its own: a Cognitive Regulation Council and a Memory Consolidation Council. The documents are `X:\Voxis\docs\dual-regulator\` (`CURRENT_STATE.md`, `DESIGN.md`, `IMPLEMENTATION_PLAN.md`). Status: shadow mode is implemented in Voxis. Live apply is off. Phase 9 is not started.
+
+Counsel of Echoes does not host those councils and does not call them.
+
+- The chamber stays the three-seat deliberation council. Strategist, Analyst, and Chaos Gremlin are unchanged.
+- The conversation surface stays confirm-first. Ordinary turns stay on one model. An explicit request is still what convenes the chamber.
+- The Voxis sidecar stays a context fetch before proposals and a non-blocking round write after synthesis. A down sidecar still yields empty context and the round still finishes.
+- Do not add CRC or MCC calls to `src/providers/voxisContext.ts`, `src/providers/conversationComplete.ts`, or `src/conversation/service.ts`.
+- A seat proposal, a Forge implementation packet, and a conversational recommendation stay three different artifacts. A Voxis influence note and a memory-lifecycle decision are neither of those.
+- A chamber verdict still does not start Forge. An explicit conversation request can invoke Forge through `src/forge/bridge.ts` when the bridge is armed. Ordinary technical discussion does not.
+
+The word council means three different things in these two repos:
+
+1. The Counsel of Echoes chamber.
+2. The conversation router, which decides whether to offer that chamber.
+3. The Voxis CRC and MCC, which review Voxis behavior and memory on their own clocks.
+
+Any later change on this side waits for an explicit request. Voxis shadow mode stays in that repo. Counsel of Echoes does not integrate it.
 
 ## Operational Notes
 

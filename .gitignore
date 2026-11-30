@@ -3,5 +3,6 @@ dist/
 *.env
 data/runs/
 data/evals/
+data/conversations/
 npm-debug.log*
 tmp/

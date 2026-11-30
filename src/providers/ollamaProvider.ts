@@ -27,6 +27,7 @@ const MODEL_MAP = {
 } as const;
 
 export const OLLAMA_NUM_CTX = 8192;
+export const OLLAMA_CONVERSATION_MODEL = MODEL_MAP.gpt;
 
 type OllamaSeat = keyof typeof MODEL_MAP;
 

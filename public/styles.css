@@ -349,8 +349,113 @@ button:disabled {
   line-height: 1.5;
 }
 
+.view-nav {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.nav-button,
+.ghost-button,
+.thread-link {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+
+.nav-button.active,
+.thread-link.active {
+  background: linear-gradient(135deg, #d95d39 0%, #f2a65a 100%);
+  color: #170f0d;
+}
+
+.conversation-shell {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.conversation-shell.hidden {
+  display: none;
+}
+
+.conversation-list,
+.thread {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.thread {
+  max-height: 58vh;
+  overflow: auto;
+  margin: 8px 0 16px;
+}
+
+.conversation-list {
+  max-height: 58vh;
+  overflow: auto;
+  margin-top: 16px;
+}
+
+.thread-link {
+  text-align: left;
+}
+
+.message {
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.message.user {
+  border-color: rgba(217, 93, 57, 0.45);
+}
+
+.message.deliberation,
+.message.interpretation {
+  border-color: rgba(132, 201, 171, 0.5);
+}
+
+.message.error {
+  border-color: rgba(217, 93, 57, 0.85);
+}
+
+.message strong {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.message p {
+  margin: 0 0 8px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.recommendation {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.status-line {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 @media (max-width: 1080px) {
-  .grid {
+  .grid,
+  .conversation-shell {
     grid-template-columns: 1fr;
   }
 

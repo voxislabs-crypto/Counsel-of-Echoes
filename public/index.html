@@ -16,8 +16,8 @@
           <p class="eyebrow">Council of Echoes</p>
           <h1>Structured disagreement, rendered as a live chamber.</h1>
           <p class="lede">
-            This MVP runs a controlled council loop: parallel proposals, one critique pass, one synthesis verdict,
-            and a streaming UI that makes the reasoning visible without letting the system collapse into transcript soup.
+            Talk with the council in a thread, or send a question into the chamber. Ordinary conversation stays a
+            conversation. The chamber runs proposals, one critique pass, and a verdict only when you ask for it.
           </p>
         </div>
         <div class="status-card">
@@ -29,7 +29,12 @@
         </div>
       </header>
 
-      <main class="grid">
+      <nav class="view-nav" aria-label="Council surfaces">
+        <button type="button" id="show-chamber" class="nav-button active">Chamber</button>
+        <button type="button" id="show-conversation" class="nav-button">Conversation</button>
+      </nav>
+
+      <main id="chamber-view" class="grid">
         <section class="panel input-panel">
           <div class="panel-header">
             <div>
@@ -96,6 +101,47 @@
             </div>
           </div>
           <div id="events" class="events"></div>
+        </section>
+      </main>
+
+      <main id="conversation-view" class="conversation-shell hidden" hidden>
+        <section class="panel conversation-index">
+          <div class="panel-header">
+            <div>
+              <p class="eyebrow">Threads</p>
+              <h2>Conversations</h2>
+            </div>
+          </div>
+          <button type="button" id="new-conversation" class="ghost-button">New conversation</button>
+          <div id="conversation-list" class="conversation-list"></div>
+        </section>
+        <section class="panel conversation-panel">
+          <div class="panel-header">
+            <div>
+              <p class="eyebrow">Council conversation</p>
+              <h2 id="conversation-title">Start a thread</h2>
+            </div>
+          </div>
+          <p id="conversation-status" class="status-line" role="status">Ask the council something. The chamber stays closed until you ask for it.</p>
+          <div id="transcript" class="thread"></div>
+          <form id="conversation-form" class="composer">
+            <label>
+              Message
+              <textarea id="conversation-text" rows="4" placeholder="Ask, critique, or explore. Ask to run the council when you want the chamber."></textarea>
+            </label>
+            <div class="form-row">
+              <label>
+                Provider
+                <select id="conversation-mode">
+                  <option value="mock">Mock</option>
+                  <option value="live">Live</option>
+                  <option value="ollama">Ollama offline</option>
+                </select>
+              </label>
+              <button type="submit" id="conversation-send">Send</button>
+            </div>
+            <p class="status-line">One model answers here. A full council run starts only if you ask for the chamber, or confirm an offer.</p>
+          </form>
         </section>
       </main>
     </div>

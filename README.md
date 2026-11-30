@@ -1,8 +1,8 @@
 # Counsel of Echoes
 
-Counsel of Echoes is a full-stack MVP for a controlled multi-model deliberation system.
+Counsel of Echoes is a council you can talk with, and a chamber that deliberates when a question needs more than one seat.
 
-It is intentionally not a free-form chatbot swarm. The runtime is a bounded state machine:
+The chamber remains a bounded state machine:
 
 1. Fan out the same question to multiple seats.
 2. Collect typed proposals.
@@ -22,6 +22,7 @@ The project ships with a mock runtime so it works immediately, plus optional liv
 - Mock providers for GPT, Claude, Ara (chaos gremlin mediator), and optional Voxis
 - Live provider hooks for OpenAI, Anthropic, and xAI
 - Round-table frontend with proposal seats, event trace, and verdict panel
+- Persistent conversations that answer in one model and start a chamber run only when asked or confirmed
 - Ara persona: sarcastic mediator who cuts through bullshit, calls out analysis paralysis, and keeps the council moving toward decisions
 
 ## Quick Start
@@ -67,6 +68,31 @@ Important separation:
 - Presentation layer: streaming UI, seat styling, dramatic framing
 
 That keeps the theatrical interface from contaminating the factual reasoning path.
+
+A conversation is a separate record from a run. The thread can outlive any deliberation, and a deliberation can be absent. See [Conversation](#conversation).
+
+## Conversation
+
+`data/conversations/` stores each thread as JSON. Creating a conversation does not create a run.
+
+Ordinary messages go to one model: the mock completer, the first configured live provider, or Ollama's Strategist model (`llama3.1:8b`) so a fourth local model is not loaded. The call is a message list. It does not use seat `respond()`, and it does not call Voxis.
+
+The router is confirm-first.
+
+- A normal question, including one about architecture, stays in the thread.
+- Two decision signals, or a direct choice between alternatives, ask for a `yes` before the chamber starts.
+- An explicit request such as "run the council on ..." starts a run immediately.
+- `COE_CONVERSATION_ROUTER=explicit-only` skips the offer and deliberates only on an explicit request.
+
+The run is the existing council loop, with `research` left off. Its id is stored on the conversation. The chat request returns when the run has been accepted, not when the chamber finishes. Completion writes a verdict back into the thread. Failure writes the failure and leaves the thread open. A run that ends without a verdict is recorded as a failure.
+
+The model sees a folded summary of older turns plus the latest window. The stored transcript is kept whole.
+
+A fenced recommendation, when the model produces one, has an objective, rationale, scope, and string risks. It is not an implementation packet, and accepting it does not modify a repository or call Forge.
+
+An explicit request such as "ask Forge to audit the repository" is the only conversation path that invokes Forge. Ordinary technical discussion, including a request to refactor, stays in the thread. A chamber verdict does not start Forge. The bridge calls `forge.py` with `--investigate`, `--plan`, or `--direct` inside an authorized repository. It does not approve, apply a verdict, pass shell commands, or send Council credentials. Implementation from the thread stays off unless `COE_FORGE_ALLOW_IMPLEMENT=true`. The process also needs `COE_FORGE_BRIDGE=explicit`, `COE_FORGE_ROOT`, and `COE_FORGE_ALLOWED_REPOS`. A Forge result is evidence for the council. It does not decide the thread.
+
+The chamber form still starts a full run on its own. The conversation view can open a linked run in that chamber.
 
 ## The Four Seats
 
@@ -146,3 +172,4 @@ curl -X POST http://localhost:3000/api/evals -H 'Content-Type: application/json'
 - Replace heuristic synthesis with a dedicated judge/synthesizer model
 - Add replayable run history in the frontend
 - Add persona render variants that preserve the canonical claim set
+- The Voxis dual-regulator plan stays in Voxis. This repo does not implement it. See `NEXT_STEPS.md`, "Voxis dual-regulator boundary."

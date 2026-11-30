@@ -7,6 +7,10 @@ import { createApp } from "./server/app.js";
 import { attachCouncilWebSocket } from "./server/websocket.js";
 import { EvalStore } from "./evals/store.js";
 import { EvalService } from "./evals/service.js";
+import { ConversationStore } from "./conversation/store.js";
+import { ConversationService } from "./conversation/service.js";
+import { createConversationCompleter } from "./providers/conversationComplete.js";
+import { forgeBridgeFromEnv } from "./forge/bridge.js";
 
 async function main() {
   const config = readRuntimeConfig();
@@ -17,7 +21,26 @@ async function main() {
   const evalStore = new EvalStore();
   await evalStore.initialize();
   const evals = new EvalService(council, config, evalStore);
-  const app = createApp({ council, store, config, evals });
+  const conversationStore = new ConversationStore();
+  await conversationStore.initialize();
+  let forge = forgeBridgeFromEnv();
+  if (forge) {
+    try {
+      await forge.arm();
+    } catch (error) {
+      console.error("Forge bridge was not armed.", error instanceof Error ? error.message : error);
+      forge = null;
+    }
+  }
+  const conversations = new ConversationService(
+    conversationStore,
+    council,
+    createConversationCompleter(config),
+    store,
+    { forge }
+  );
+  conversations.watchRuns(store);
+  const app = createApp({ council, store, config, evals, conversations });
   const server = http.createServer(app);
 
   attachCouncilWebSocket(server, store);

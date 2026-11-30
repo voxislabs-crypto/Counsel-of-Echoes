@@ -1,0 +1,46 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { assembleDeliberationInput, classifyDeliberation } from "./deliberation.js";
+
+test("deliberation context is bounded and does not enable research", () => {
+  const input = assembleDeliberationInput({
+    question: "Should the event log be the source of truth for this conversation?",
+    summary: "s".repeat(5000),
+    recent: Array.from({ length: 20 }, (_item, index) => ({
+      role: index % 2 === 0 ? "user" as const : "assistant" as const,
+      content: `turn ${index} ${"c".repeat(1000)}`
+    })),
+    mode: "mock"
+  });
+
+  assert.equal(input.research, false);
+  assert.equal(input.lens, "general");
+  assert.ok(input.context.length <= 12000);
+  assert.match(input.context, /Folded summary/);
+});
+
+test("a missing run or a verdict-less completion is a failure", () => {
+  const missing = classifyDeliberation(undefined, { type: "run.completed" });
+  assert.equal(missing.status, "failed");
+  if (missing.status !== "failed") return;
+  assert.match(missing.content, /not a successful deliberation/);
+  assert.equal(missing.event, "deliberation.unavailable");
+
+  const empty = classifyDeliberation(
+    { runId: "run", status: "completed" },
+    { type: "run.completed" }
+  );
+  assert.equal(empty.status, "failed");
+  if (empty.status !== "failed") return;
+  assert.match(empty.content, /without a verdict/);
+  assert.doesNotMatch(empty.content, /Verdict:/);
+
+  const failed = classifyDeliberation(
+    { runId: "run", status: "running", error: "seat timed out" },
+    { type: "run.failed", message: "seat timed out" }
+  );
+  assert.equal(failed.status, "failed");
+  if (failed.status !== "failed") return;
+  assert.match(failed.content, /seat timed out/);
+  assert.match(failed.content, /still open/);
+});

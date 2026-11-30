@@ -5,17 +5,22 @@ import { CouncilService } from "../core/council.js";
 import type { RuntimeConfig } from "../providers/index.js";
 import type { ProviderMode } from "../providers/types.js";
 import { agentProfiles } from "../core/agents.js";
-import { EvalStore } from "../evals/store.js";
 import { EvalService } from "../evals/service.js";
+import {
+  ConversationNotFound,
+  ConversationPersistError,
+  type ConversationService
+} from "../conversation/service.js";
 
 type AppDependencies = {
   council: CouncilService;
   store: RunStore;
   config: RuntimeConfig;
   evals: EvalService;
+  conversations: ConversationService;
 };
 
-export function createApp({ council, store, config, evals }: AppDependencies) {
+export function createApp({ council, store, config, evals, conversations }: AppDependencies) {
   const app = express();
   const publicDir = path.resolve(process.cwd(), "public");
 
@@ -38,8 +43,8 @@ export function createApp({ council, store, config, evals }: AppDependencies) {
     });
   });
 
-  app.get("/api/runs/:runId", (request, response) => {
-    const run = store.getRun(request.params.runId);
+  app.get("/api/runs/:runId", async (request, response) => {
+    const run = await store.readRun(request.params.runId);
 
     if (!run) {
       response.status(404).json({ message: "Run not found" });
@@ -79,6 +84,57 @@ export function createApp({ council, store, config, evals }: AppDependencies) {
     });
   });
 
+  app.post("/api/conversations", async (request, response) => {
+    try {
+      const created = await conversations.create({
+        metadata: readMetadata(request.body?.metadata)
+      });
+      response.status(201).json(created);
+    } catch (error) {
+      response.status(400).json({ message: errorMessage(error, "Could not create the conversation") });
+    }
+  });
+
+  app.get("/api/conversations", async (_request, response) => {
+    response.json({ conversations: await conversations.list() });
+  });
+
+  app.get("/api/conversations/:conversationId", async (request, response) => {
+    const conversation = await conversations.get(request.params.conversationId);
+
+    if (!conversation) {
+      response.status(404).json({ message: "Conversation not found" });
+      return;
+    }
+
+    response.json(conversation);
+  });
+
+  app.post("/api/conversations/:conversationId/messages", async (request, response) => {
+    const text = typeof request.body?.text === "string" ? request.body.text : "";
+
+    try {
+      const result = await conversations.postMessage(
+        request.params.conversationId,
+        text,
+        readMode(request.body?.mode)
+      );
+      response.json(result);
+    } catch (error) {
+      if (error instanceof ConversationNotFound) {
+        response.status(404).json({ message: error.message });
+        return;
+      }
+
+      if (error instanceof ConversationPersistError) {
+        response.status(500).json({ message: error.message });
+        return;
+      }
+
+      response.status(400).json({ message: errorMessage(error, "Could not accept the message") });
+    }
+  });
+
   app.get("/api/evals/:evalId", async (request, response) => {
     const result = await evals.getSuite(request.params.evalId);
 
@@ -95,6 +151,30 @@ export function createApp({ council, store, config, evals }: AppDependencies) {
   });
 
   return app;
+}
+
+function readMetadata(value: unknown): Record<string, string> {
+  if (value == null) return {};
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("metadata must be an object of strings");
+  }
+
+  const entries = Object.entries(value);
+  if (entries.length > 20) throw new Error("metadata is limited to 20 keys");
+
+  const metadata: Record<string, string> = {};
+  for (const [key, item] of entries) {
+    if (key.length > 40 || typeof item !== "string" || item.length > 200) {
+      throw new Error("metadata values must be short strings");
+    }
+    metadata[key] = item;
+  }
+
+  return metadata;
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
 }
 
 function readMode(value: unknown): ProviderMode | undefined {

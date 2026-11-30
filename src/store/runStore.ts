@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
@@ -52,6 +52,25 @@ export class RunStore {
 
   getRun(runId: string): RunRecord | undefined {
     return this.runs.get(runId);
+  }
+
+  async readRun(runId: string): Promise<RunRecord | undefined> {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runId)) {
+      return undefined;
+    }
+
+    const cached = this.runs.get(runId);
+    if (cached) return cached;
+
+    try {
+      const content = await readFile(path.join(this.baseDir, `${runId}.json`), "utf8");
+      const parsed = JSON.parse(content) as RunRecord;
+      if (!parsed || parsed.runId !== runId || !parsed.request) return undefined;
+      this.runs.set(runId, parsed);
+      return parsed;
+    } catch {
+      return undefined;
+    }
   }
 
   listRuns(): RunRecord[] {
