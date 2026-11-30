@@ -8,7 +8,7 @@ export type DeliberationRunView = {
   runId: string;
   status: RunStatus;
   error?: string;
-  synthesis?: Pick<Synthesis, "finalAnswer" | "confidenceBand" | "disagreements" | "uncertainties">;
+  synthesis?: Pick<Synthesis, "finalAnswer" | "confidenceBand" | "disagreements" | "uncertainties" | "resolutionTrace">;
 };
 
 export type DeliberationSignal = {
@@ -86,8 +86,9 @@ export function classifyDeliberation(
       `Confidence: ${run.synthesis.confidenceBand}.`,
       `Disagreements: ${disagreements}`,
       `Uncertainties: ${uncertainties}`,
+      formatResolutionTrace(run.synthesis.resolutionTrace),
       "Nothing was executed. The thread stays open."
-    ].join("\n")
+    ].filter(Boolean).join("\n")
   };
 }
 
@@ -111,6 +112,15 @@ function failed(error: string, event: "deliberation.failed"): DeliberationOutcom
     error: detail,
     content: `The chamber run failed: ${detail} The conversation is still open. You can keep talking or ask to run the council again.`
   };
+}
+
+function formatResolutionTrace(trace: Synthesis["resolutionTrace"] | undefined): string {
+  const lines = (trace ?? []).slice(0, 6).map((item) => {
+    const statement = item.statement.trim().slice(0, 160);
+    return `- ${item.disposition} (${item.evidenceStatus}): ${statement}`;
+  });
+  if (lines.length === 0) return "";
+  return ["Resolution trace:", ...lines].join("\n");
 }
 
 function listOrNone(items: string[] | undefined): string {

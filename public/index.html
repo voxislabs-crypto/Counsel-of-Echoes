@@ -55,6 +55,14 @@
               <input id="lens-code" name="lens" type="checkbox" value="code">
               Code review. Seats propose competing implementations and challenge the weaker one.
             </label>
+            <label class="check-row">
+              <input id="research-on" name="research" type="checkbox">
+              Gather Wikipedia, Reddit, and Semantic Scholar after the proposals.
+            </label>
+            <label class="check-row">
+              <input id="second-critique" name="critiqueRounds" type="checkbox">
+              Allow a second critique only when all three sources come back.
+            </label>
             <div class="form-row">
               <label>
                 Provider
@@ -81,6 +89,13 @@
             <p>The final synthesis will appear here once the chamber resolves its first pass.</p>
           </div>
           <div id="verdict-meta" class="verdict-meta"></div>
+          <div class="form-row replay-row">
+            <button type="button" id="replay-run" class="ghost-button">Replay this run</button>
+            <label class="check-row">
+              <input id="speak-verdict" type="checkbox">
+              Speak the verdict
+            </label>
+          </div>
         </section>
 
         <section class="panel chamber-panel">
@@ -101,6 +116,11 @@
             </div>
           </div>
           <div id="events" class="events"></div>
+          <details class="eval-library">
+            <summary>Stored evaluations</summary>
+            <button type="button" id="load-evals" class="ghost-button">Load latest suite</button>
+            <div id="eval-cases"></div>
+          </details>
         </section>
       </main>
 

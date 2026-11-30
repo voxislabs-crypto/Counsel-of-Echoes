@@ -16,6 +16,9 @@ import {
   type EvalSuiteResult
 } from "./schemas.js";
 import { chooseWinner, scoreBaseline, scoreCouncil } from "./score.js";
+import { assignBlindReview, applyBlindScores } from "./review.js";
+import { compareSuites } from "./regression.js";
+import { auditRouterDecision } from "./routerAudit.js";
 
 export function formatMissingSynthesis(run: { runId: string; status: string; error?: string }): string {
   const status = run.status === "completed" ? "failed" : run.status;
@@ -53,6 +56,7 @@ export class EvalService {
       const baselineScore = scoreBaseline(caseInput, baseline);
       const deliberationMetrics = deriveDeliberationMetrics(councilRun.synthesis, councilRun.critiques);
       const comparison = chooseWinner(councilScore, baselineScore);
+      const routerAudit = auditRouterDecision(caseInput.question, caseInput.context, comparison.winner);
 
       results.push(evalCaseResultSchema.parse({
         case: caseInput,
@@ -65,17 +69,34 @@ export class EvalService {
         baselineScore,
         deliberationMetrics,
         winner: comparison.winner,
-        rationale: comparison.rationale
+        rationale: comparison.rationale,
+        routerAudit,
+        humanReview: assignBlindReview(
+          `${caseInput.id}`,
+          councilRun.synthesis.finalAnswer,
+          baseline.answer
+        )
       }));
     }
 
+    const evalId = this.store.createId();
+    const previous = await this.store.latest(mode);
+    const summary = buildSummary(results);
     const suiteResult = evalSuiteResultSchema.parse({
-      evalId: this.store.createId(),
+      evalId,
       createdAt: new Date().toISOString(),
       mode,
       baselineAgent: results[0]?.baseline.agentId ?? this.config.baselineAgent,
-      summary: buildSummary(results),
-      results
+      summary,
+      results,
+      ...(previous ? { regression: compareSuites({
+        evalId,
+        createdAt: new Date().toISOString(),
+        mode,
+        baselineAgent: results[0]?.baseline.agentId ?? this.config.baselineAgent,
+        summary,
+        results
+      }, previous) } : {})
     });
 
     await this.store.persist(suiteResult);
@@ -88,6 +109,22 @@ export class EvalService {
 
   async getSuite(evalId: string) {
     return this.store.get(evalId);
+  }
+
+  async recordBlindScores(
+    evalId: string,
+    input: { caseId: string; scores: [number | null, number | null]; note?: string }
+  ) {
+    const suite = await this.store.get(evalId);
+    if (!suite) return undefined;
+    const target = suite.results.find((result) => result.case.id === input.caseId);
+    if (!target?.humanReview) {
+      throw new Error("That case has no blind review.");
+    }
+    target.humanReview = applyBlindScores(target.humanReview, input.scores, input.note ?? "");
+    const parsed = evalSuiteResultSchema.parse(suite);
+    await this.store.persist(parsed);
+    return parsed;
   }
 
   private async runBaseline(caseInput: EvalCase, mode: ProviderMode, evidence?: EvidenceBundle): Promise<BaselineResult> {
@@ -121,7 +158,7 @@ function normalizeAction(statement: string): string {
   return statement.endsWith(".") ? statement : `${statement}.`;
 }
 
-function buildSummary(results: Array<{ winner: "council" | "baseline" | "tie"; councilScore: { total: number }; baselineScore: { total: number }; deliberationMetrics: DeliberationMetrics }>) {
+function buildSummary(results: Array<{ winner: "council" | "baseline" | "tie"; councilScore: { total: number }; baselineScore: { total: number }; deliberationMetrics: DeliberationMetrics; routerAudit?: { aligned: boolean } }>) {
   const casesRun = results.length;
   const councilWins = results.filter((result) => result.winner === "council").length;
   const baselineWins = results.filter((result) => result.winner === "baseline").length;
@@ -143,6 +180,10 @@ function buildSummary(results: Array<{ winner: "council" | "baseline" | "tie"; c
     : Number((results.filter((result) => result.deliberationMetrics.minorityCorrectnessProxy !== "low").length / casesRun).toFixed(3));
   const averageCouncilScore = casesRun === 0 ? 0 : Number((results.reduce((sum, result) => sum + result.councilScore.total, 0) / casesRun).toFixed(2));
   const averageBaselineScore = casesRun === 0 ? 0 : Number((results.reduce((sum, result) => sum + result.baselineScore.total, 0) / casesRun).toFixed(2));
+  const audited = results.filter((result) => result.routerAudit);
+  const routerAlignmentRate = audited.length === 0
+    ? undefined
+    : Number((audited.filter((result) => result.routerAudit?.aligned).length / audited.length).toFixed(3));
 
   return {
     casesRun,
@@ -155,7 +196,8 @@ function buildSummary(results: Array<{ winner: "council" | "baseline" | "tie"; c
     minorityOverruledFrequency,
     minorityCorrectnessProxyRate,
     averageCouncilScore,
-    averageBaselineScore
+    averageBaselineScore,
+    ...(routerAlignmentRate === undefined ? {} : { routerAlignmentRate })
   };
 }
 

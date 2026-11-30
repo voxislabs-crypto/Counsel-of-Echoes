@@ -43,4 +43,29 @@ test("a missing run or a verdict-less completion is a failure", () => {
   if (failed.status !== "failed") return;
   assert.match(failed.content, /seat timed out/);
   assert.match(failed.content, /still open/);
+
+  const traced = classifyDeliberation({
+    runId: "run",
+    status: "completed",
+    synthesis: {
+      finalAnswer: "Keep the event log.",
+      confidenceBand: "medium",
+      disagreements: [],
+      uncertainties: [],
+      resolutionTrace: [{
+        claimRef: "gpt:c1",
+        statement: "The event log is the source of truth.",
+        disposition: "accepted",
+        sourceAgents: ["gpt"],
+        challengedBy: [],
+        score: 0.8,
+        rationale: "The seats agreed.",
+        evidenceStatus: "unchecked"
+      }]
+    }
+  }, { type: "run.completed" });
+  assert.equal(traced.status, "completed");
+  if (traced.status !== "completed") return;
+  assert.match(traced.content, /Resolution trace:/);
+  assert.match(traced.content, /accepted \(unchecked\): The event log is the source of truth/);
 });

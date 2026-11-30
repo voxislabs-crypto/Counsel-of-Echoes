@@ -193,8 +193,15 @@ function requestOnce(
       method: "GET",
       headers,
       servername: target.url.hostname,
-      lookup: (_hostname, _options, callback) => {
-        callback(null, target.address, family);
+      // Node calls this with all:true when it races address families.
+      // A bare address string is then read as an address object and comes out undefined.
+      lookup: (_hostname, options, callback) => {
+        const done = typeof options === "function" ? options : callback;
+        if (typeof options === "object" && options !== null && "all" in options && options.all) {
+          done(null, [{ address: target.address, family }]);
+          return;
+        }
+        done(null, target.address, family);
       }
     }, (response) => {
       const chunks: Buffer[] = [];

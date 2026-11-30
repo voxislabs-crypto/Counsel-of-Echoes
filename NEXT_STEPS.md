@@ -4,7 +4,7 @@ Counsel of Echoes has a three-seat council loop, a council-versus-baseline eval 
 
 Voxis stays a localhost context sidecar. It does not fetch external evidence, and it is not a fourth seat.
 
-The next research work is heterogeneous evidence. Evaluation, routing, and UI work below stays open.
+Heterogeneous evidence, the eval harness, routing audit, and the chamber trace are in the tree. File reading for code review still waits. A live three-source bundle has not been observed on this machine.
 
 ## Research today
 
@@ -45,18 +45,20 @@ The claim-aware call runs after proposals exist. A seat with no claim statements
 
 ### Phase 3 — Seat-specific retrieval
 
-Shape each query for its seat. Strategist queries favor encyclopedic framing. Analyst queries favor papers with abstracts and citations. Gremlin queries favor high-engagement counter-arguments. A run may override the subreddit list or the Scholar query. Voxis may supply that override later. Voxis still does not perform the fetch.
+Done. Strategist and Analyst queries stay the subject plus that seat's claim. Extra keywords were tried and dropped because they sent a Mount Everest search to an unrelated article. Analyst papers still have to carry an abstract, and Semantic Scholar results still rank by citation count. A decision question (`should`, `versus`, `between`) adds `objections` to the Chaos Gremlin query. A run may set `researchOptions.subreddits` or `researchOptions.scholarQuery`. Voxis does not supply that override and does not perform the fetch.
 
 ### Phase 4 — Multi-round critique
 
-After one run has used all three sources, try a second critique round. The default stays one round. Log whether round 2 adds cross-source rebuttals or restates the first round. This waits until a real three-source run exists.
+The default stays one round. `critiqueRounds: 2`, or the chamber checkbox, asks for a second pass only when the bundle contains Wikipedia, Reddit, and Semantic Scholar. Round 2 replaces the first critiques only when it adds a cross-source rebuttal. A restatement keeps the first pass. The comparison is a `critique.round` event.
+
+On 2026-11-29 a live gather for the height of Mount Everest returned Wikipedia titles and nothing else. Reddit answered 403 and Semantic Scholar answered 429, after a lookup fix in `safeFetch`. The second critique stays gated until one bundle actually holds all three kinds.
 
 ### Order
 
 1. Wikipedia adapter assigned to the Strategist, with research on. In `src/research/seatSources.ts`. A research-on run fills the shared bundle from that adapter. Analyst and Gremlin still read the same bundle.
 2. Reddit adapter for the Gremlin, with the same check. In `src/research/reddit.ts`, assigned in `src/research/seatSources.ts`. A research-on run appends those items to the shared bundle. The default subreddits are r/changemyview, r/AskHistorians, and r/explainlikeimfive.
 3. Scholar adapter for the Analyst. In `src/research/scholar.ts`, assigned in `src/research/seatSources.ts`. A research-on run appends those items after Wikipedia and Reddit. The client is the public Semantic Scholar graph search. No API key.
-4. One three-source run, then a decision on the second critique round.
+4. One three-source run, then a decision on the second critique round. The decision is above: the second pass exists and stays off until that bundle shows up.
 
 ## Code review
 
@@ -64,24 +66,26 @@ Code reading is not a research adapter. A run can set `lens` to `code` and paste
 
 ## Evaluation
 
-1. Expand the evaluation suite with domain-specific prompts that matter for real users.
-2. Add blind review fields so humans can score council and baseline outputs side by side.
-3. Track regressions by comparing new eval results with previous suites in `data/evals/`.
+Done in the benchmark suite and the eval record.
+
+1. `domainEvalCases` adds conversation-versus-chamber, contradicted evidence, code-lens scope, and router audit.
+2. Each case stores a blind pair. The texts are Answer A and Answer B. `POST /api/evals/:evalId/reviews` saves scores by position. The stored order is what later says which side was the council.
+3. A new suite records `regression` against the newest earlier suite of the same mode in `data/evals/`. The report prints score deltas and cases whose council score fell or whose winner changed.
 
 ## Routing
 
 The conversation surface is the lightweight router. Ordinary messages stay on one model. Two or more decision signals, or a choice between alternatives, ask for confirmation before the chamber starts. An explicit request convenes the council immediately and links the run to the thread. Set `COE_CONVERSATION_ROUTER=explicit-only` to skip the offer. Decisions are stored on the conversation as `route.decided` events. The chamber form still always starts a full run.
 
-Still open:
+Done after the conversation router:
 
-1. Score router decisions against eval outcomes.
-2. Let a thread show the resolution trace without switching to the chamber. The thread can already open the run there.
+1. Each eval case stores `routerAudit`. An offer counts as aligned. A council win that the router would have left as ordinary talk does not. A direct deliberation is a miss when the baseline won.
+2. A finished deliberation writes the resolution trace into the thread. The thread can still open the run in the chamber.
 
 ## UI
 
-1. Show the synthesis resolution trace in the interface before adding richer theatrical features.
-2. Add replay for a completed run from stored events and eval suites.
-3. After that, add avatars, interruption choreography, and voice.
+1. The verdict panel lists the resolution trace.
+2. Replay walks the stored events for the open run. The latest eval suite can replay each council run.
+3. Seat cards use an initial avatar. The speaking seat is marked, and the seat under critique is nudged. "Speak the verdict" uses the browser speech voice and stays off until checked. There is no separate voice engine.
 
 ## Voxis Integration
 

@@ -169,7 +169,7 @@ curl -X POST http://localhost:3000/api/evals -H 'Content-Type: application/json'
 
 ## Next Steps
 
-- Replace heuristic synthesis with a dedicated judge/synthesizer model
-- Add replayable run history in the frontend
-- Add persona render variants that preserve the canonical claim set
+- The judge is a council seat, with a heuristic fallback. The verdict panel shows the resolution trace, and a stored run can be replayed.
+- Seat cards mark who is speaking and who is being challenged. Verdict speech stays off until its checkbox is checked.
+- File reading for code review still waits. Persona render variants that keep the canonical claim set are still open. See `NEXT_STEPS.md`.
 - The Voxis dual-regulator plan stays in Voxis. This repo does not implement it. See `NEXT_STEPS.md`, "Voxis dual-regulator boundary."

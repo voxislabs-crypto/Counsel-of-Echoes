@@ -6,7 +6,9 @@ const state = {
   socket: null,
   agents: new Map(),
   config: null,
-  seenEvents: new Set()
+  seenEvents: new Set(),
+  events: [],
+  replaying: false
 };
 
 const chamberView = document.querySelector("#chamber-view");
@@ -30,6 +32,12 @@ const verdictMeta = document.querySelector("#verdict-meta");
 const runForm = document.querySelector("#run-form");
 const submitButton = document.querySelector("#submit-button");
 const lensCode = document.querySelector("#lens-code");
+const researchOn = document.querySelector("#research-on");
+const secondCritique = document.querySelector("#second-critique");
+const replayButton = document.querySelector("#replay-run");
+const speakVerdict = document.querySelector("#speak-verdict");
+const loadEvals = document.querySelector("#load-evals");
+const evalCases = document.querySelector("#eval-cases");
 const contextField = document.querySelector("#context");
 const contextPlaceholder = contextField.getAttribute("placeholder");
 
@@ -95,6 +103,8 @@ runForm.addEventListener("submit", async (event) => {
   const context = String(formData.get("context") ?? "").trim();
   const mode = String(formData.get("mode") ?? "mock");
   const lens = lensCode.checked ? "code" : "general";
+  const research = Boolean(researchOn?.checked);
+  const critiqueRounds = secondCritique?.checked ? 2 : 1;
 
   if (question.length < 10) {
     addEventCard("Validation", "Use a question with at least 10 characters so the council has something real to work with.");
@@ -110,7 +120,7 @@ runForm.addEventListener("submit", async (event) => {
     headers: {
       "Content-Type": "application/json"
     },
-    body: JSON.stringify({ question, context, mode, lens })
+    body: JSON.stringify({ question, context, mode, lens, research, critiqueRounds })
   });
 
   const body = await response.json();
@@ -171,7 +181,7 @@ function renderAgentCards(agents) {
           <div class="agent-seat">${agent.seat}</div>
           <div>${agent.label}</div>
         </div>
-        <div class="agent-badge">${agent.label.slice(0, 2).toUpperCase()}</div>
+        <div class="agent-badge" title="${agent.role}">${agent.label.slice(0, 1).toUpperCase()}</div>
       </div>
       <p class="agent-copy" id="agent-copy-${agent.id}">${seat.copy}</p>
       <div class="agent-meta" id="agent-meta-${agent.id}">
@@ -193,13 +203,24 @@ async function openRun(runId) {
   const run = await response.json();
   resetRunState();
   state.runId = run.runId;
-  for (const event of run.events ?? []) handleEvent(event);
+  const events = run.events ?? [];
+  for (const event of events) handleEvent(event, { replay: true });
+  state.events = events;
   state.socket?.send(JSON.stringify({ type: "subscribe", runId: run.runId }));
 }
 
-function handleEvent(event) {
+replayButton?.addEventListener("click", () => {
+  void playEvents(state.events);
+});
+
+loadEvals?.addEventListener("click", () => {
+  void loadLatestEval();
+});
+
+function handleEvent(event, options = {}) {
   if (event.eventId && state.seenEvents.has(event.eventId)) return;
   if (event.eventId) state.seenEvents.add(event.eventId);
+  if (!options.replay) state.events.push(event);
 
   switch (event.type) {
     case "route.selected":
@@ -207,6 +228,7 @@ function handleEvent(event) {
       break;
     case "proposal.started":
       applySeatEvent(event.agentId, event);
+      setExchange(event.agentId, null);
       addEventCard(`${event.agentId} started`, `Preparing a proposal with ${event.payload.modelName}.`);
       break;
     case "proposal.delta":
@@ -221,14 +243,20 @@ function handleEvent(event) {
       addEventCard(`${event.agentId} failed`, event.payload?.message || FAILED_COPY);
       break;
     case "critique.started":
+      setExchange(event.agentId, event.payload.targetAgentId);
       addEventCard(`${event.agentId} critiques`, `Pressure-testing ${event.payload.targetAgentId}.`);
       break;
     case "critique.completed":
+      clearExchange();
       addEventCard(`${event.agentId} critique`, event.payload.critique.concerns[0]);
       break;
     case "critique.failed":
+      clearExchange();
       applySeatEvent(event.agentId, event);
       addEventCard(`${event.agentId} critique failed`, event.payload?.message || "Critique failed.");
+      break;
+    case "critique.round":
+      addEventCard("Critique round", event.payload.reason || "The critique round was recorded.");
       break;
     case "synthesis.started":
       verdictTitle.textContent = "Synthesizing verdict";
@@ -236,6 +264,7 @@ function handleEvent(event) {
       break;
     case "synthesis.completed":
       renderVerdict(event.payload.synthesis);
+      speakAnswer(event.payload.synthesis.finalAnswer);
       addEventCard("Verdict completed", event.payload.synthesis.finalAnswer);
       break;
     case "run.completed":
@@ -285,6 +314,7 @@ function renderVerdict(synthesis) {
     pill.textContent = `${claim.statement} · ${Math.round(claim.confidence * 100)}%`;
     verdictMeta.appendChild(pill);
   });
+  renderResolutionTrace(synthesis.resolutionTrace);
 }
 
 function applySeatEvent(agentId, event) {
@@ -343,7 +373,10 @@ function addEventCard(title, text) {
 }
 
 function resetRunState() {
+  state.replaying = false;
+  state.events = [];
   state.seenEvents.clear();
+  clearExchange();
   eventsElement.innerHTML = "";
   verdictTitle.textContent = "Awaiting a run";
   verdictBody.innerHTML = "<p>The final synthesis will appear here once the chamber resolves its first pass.</p>";
@@ -359,4 +392,173 @@ function resetRunState() {
     setAgentCopy(agentId, next.copy);
     setAgentMeta(agentId, next.meta);
   }
+}
+
+function renderResolutionTrace(trace) {
+  document.querySelector("#resolution-trace")?.remove();
+  if (!Array.isArray(trace) || trace.length === 0) return;
+  const block = document.createElement("div");
+  block.id = "resolution-trace";
+  block.className = "resolution-trace";
+  const heading = document.createElement("p");
+  const strong = document.createElement("strong");
+  strong.textContent = "Resolution trace";
+  heading.appendChild(strong);
+  const list = document.createElement("ul");
+  for (const item of trace) {
+    const line = document.createElement("li");
+    line.textContent = `${item.disposition} (${item.evidenceStatus}): ${item.statement}`;
+    list.appendChild(line);
+  }
+  block.append(heading, list);
+  verdictBody.appendChild(block);
+}
+
+function setExchange(speakerId, targetId) {
+  clearExchange();
+  document.querySelector(`#agent-${speakerId}`)?.classList.add("speaking");
+  if (targetId) document.querySelector(`#agent-${targetId}`)?.classList.add("interrupted");
+}
+
+function clearExchange() {
+  document.querySelectorAll(".agent-card").forEach((card) => {
+    card.classList.remove("speaking", "interrupted");
+  });
+}
+
+function speakAnswer(text) {
+  if (!speakVerdict?.checked || !text || !window.speechSynthesis) return;
+  window.speechSynthesis.cancel();
+  window.speechSynthesis.speak(new SpeechSynthesisUtterance(String(text).slice(0, 500)));
+}
+
+async function playEvents(events) {
+  const sequence = (events ?? []).filter(Boolean);
+  if (sequence.length === 0) return;
+  resetRunState();
+  state.replaying = true;
+  state.runId = sequence[0].runId ?? state.runId;
+  for (const event of sequence) {
+    if (!state.replaying) return;
+    handleEvent(event, { replay: true });
+    await delay(120);
+  }
+  state.events = sequence;
+  state.replaying = false;
+}
+
+function delay(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function loadLatestEval() {
+  if (!evalCases) return;
+  evalCases.replaceChildren();
+  const listed = await fetch("/api/evals");
+  if (!listed.ok) {
+    evalCases.textContent = "Stored evaluations could not be loaded.";
+    return;
+  }
+  const catalog = await listed.json();
+  const newest = catalog.evals?.[0];
+  if (!newest) {
+    evalCases.textContent = "No stored evaluations yet.";
+    return;
+  }
+  const response = await fetch(`/api/evals/${newest.evalId}`);
+  if (!response.ok) {
+    evalCases.textContent = "That evaluation could not be loaded.";
+    return;
+  }
+  const suite = await response.json();
+  const heading = document.createElement("p");
+  heading.className = "status-line";
+  heading.textContent = `${suite.evalId} · council ${suite.summary.councilWins} / baseline ${suite.summary.baselineWins}`;
+  evalCases.appendChild(heading);
+  for (const result of suite.results ?? []) {
+    evalCases.appendChild(renderEvalCase(suite.evalId, result));
+  }
+}
+
+function renderEvalCase(evalId, result) {
+  const block = document.createElement("article");
+  block.className = "eval-case";
+  const title = document.createElement("strong");
+  title.textContent = result.case?.title ?? result.case?.id ?? "Case";
+  const replay = document.createElement("button");
+  replay.type = "button";
+  replay.className = "ghost-button";
+  replay.textContent = "Replay council run";
+  replay.addEventListener("click", () => {
+    void replayStoredRun(result.councilRunId);
+  });
+  block.append(title, replay);
+  const review = result.humanReview;
+  if (review?.texts?.length === 2) {
+    const form = document.createElement("form");
+    const fields = review.texts.map((text, index) => {
+      const label = document.createElement("label");
+      label.textContent = `Answer ${index === 0 ? "A" : "B"}`;
+      const paragraph = document.createElement("p");
+      paragraph.textContent = text;
+      const score = document.createElement("input");
+      score.type = "number";
+      score.min = "0";
+      score.max = "5";
+      score.step = "1";
+      score.name = `score-${index}`;
+      if (review.scores?.[index] != null) score.value = String(review.scores[index]);
+      label.append(paragraph, score);
+      return label;
+    });
+    const note = document.createElement("input");
+    note.name = "note";
+    note.maxLength = 500;
+    note.placeholder = "Review note";
+    note.value = review.note ?? "";
+    const save = document.createElement("button");
+    save.type = "submit";
+    save.className = "ghost-button";
+    save.textContent = "Save blind scores";
+    form.append(...fields, note, save);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const data = new FormData(form);
+      void saveBlindScores(evalId, result.case.id, data);
+    });
+    block.appendChild(form);
+  }
+  return block;
+}
+
+async function replayStoredRun(runId) {
+  const response = await fetch(`/api/runs/${runId}`);
+  if (!response.ok) {
+    addEventCard("Run unavailable", "The stored run could not be replayed.");
+    return;
+  }
+  const run = await response.json();
+  showView("chamber");
+  await playEvents(run.events ?? []);
+  state.socket?.send(JSON.stringify({ type: "subscribe", runId: run.runId }));
+}
+
+async function saveBlindScores(evalId, caseId, data) {
+  const scores = [data.get("score-0"), data.get("score-1")].map((value) => {
+    const text = String(value ?? "").trim();
+    return text === "" ? null : Number(text);
+  });
+  const response = await fetch(`/api/evals/${evalId}/reviews`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ caseId, scores, note: String(data.get("note") ?? "") })
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    addEventCard("Review rejected", body.message ?? "The blind scores were not saved.");
+    return;
+  }
+  addEventCard("Review saved", "Blind scores were stored by position.");
 }

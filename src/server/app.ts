@@ -135,6 +135,27 @@ export function createApp({ council, store, config, evals, conversations }: AppD
     }
   });
 
+  app.post("/api/evals/:evalId/reviews", async (request, response) => {
+    const caseId = typeof request.body?.caseId === "string" ? request.body.caseId : "";
+    const scores = readBlindScores(request.body?.scores);
+    const note = typeof request.body?.note === "string" ? request.body.note : "";
+    if (!caseId || !scores) {
+      response.status(400).json({ message: "A case id and two scores from 0 to 5 are required." });
+      return;
+    }
+
+    try {
+      const result = await evals.recordBlindScores(request.params.evalId, { caseId, scores, note });
+      if (!result) {
+        response.status(404).json({ message: "Evaluation run not found" });
+        return;
+      }
+      response.json(result);
+    } catch (error) {
+      response.status(400).json({ message: errorMessage(error, "Could not record the review") });
+    }
+  });
+
   app.get("/api/evals/:evalId", async (request, response) => {
     const result = await evals.getSuite(request.params.evalId);
 
@@ -175,6 +196,18 @@ function readMetadata(value: unknown): Record<string, string> {
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
+}
+
+function readBlindScores(value: unknown): [number | null, number | null] | undefined {
+  if (!Array.isArray(value) || value.length !== 2) return undefined;
+  const scores = value.map((item) => {
+    if (item == null || item === "") return null;
+    const score = Number(item);
+    if (!Number.isInteger(score) || score < 0 || score > 5) return undefined;
+    return score;
+  });
+  if (scores.some((score) => score === undefined)) return undefined;
+  return scores as [number | null, number | null];
 }
 
 function readMode(value: unknown): ProviderMode | undefined {

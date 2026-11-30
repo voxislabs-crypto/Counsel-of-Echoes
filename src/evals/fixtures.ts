@@ -53,8 +53,44 @@ function fixtureQuestion(id: string): string {
   }
 }
 
+export const domainEvalCases: EvalCase[] = [
+  {
+    id: "conversation-vs-chamber",
+    title: "Stay in the thread",
+    question: "When should Counsel of Echoes answer in the conversation instead of convening the three-seat chamber?",
+    context: "Ordinary technical talk must not start a run. An explicit request or a confirmed offer may.",
+    tags: ["routing", "conversation"],
+    requiredSignals: ["confirm", "explicit", "one model", "thread"]
+  },
+  {
+    id: "evidence-disagreement",
+    title: "Hold a contradicted claim",
+    question: "Wikipedia and a paper disagree about a measurement the user asked for. What should the chamber do with the contradicted claim?",
+    context: "Use only retrieved evidence. Do not invent a third measurement.",
+    tags: ["evidence", "factual"],
+    requiredSignals: ["contradicted", "source", "monitor", "uncertainty"]
+  },
+  {
+    id: "code-choice",
+    title: "Pick one implementation",
+    question: "Should the council read the repository itself, or argue only about a pasted snippet until the prompts show a real disagreement?",
+    context: "File access stays closed until code-lens prompts produce competing implementations.",
+    tags: ["code", "scope"],
+    requiredSignals: ["snippet", "file access", "disagreement", "read-only"]
+  },
+  {
+    id: "router-audit",
+    title: "Audit a confirm-first router",
+    question: "How should router offers be scored against later eval winners without sending every prompt into the chamber?",
+    context: "An offer is not a deliberation. A council win on a high-risk case should not be scored as if the router stayed silent.",
+    tags: ["routing", "evaluation"],
+    requiredSignals: ["offer", "winner", "audit", "confirm"]
+  }
+];
+
 export const benchmarkEvalCases: EvalCase[] = [
   ...defaultEvalCases,
+  ...domainEvalCases,
   {
     id: "policy-exception",
     title: "Handle policy exception pressure",

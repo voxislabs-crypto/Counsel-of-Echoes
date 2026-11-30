@@ -3,6 +3,7 @@ import { collectEvidenceItems, type EvidenceRetrieval } from "./collectEvidence.
 import { fixtureSearch } from "./fixtureProvider.js";
 import type { RedditClient } from "./reddit.js";
 import type { ScholarClient } from "./scholar.js";
+import { buildSourceQuery, shapeSeatQuery } from "./searchText.js";
 import { sourceAdapterFor, type SourceClients } from "./seatSources.js";
 import {
   evidenceBundleSchema,
@@ -10,6 +11,11 @@ import {
   type EvidenceFinding
 } from "./schemas.js";
 import type { WikipediaClient } from "./wikipedia.js";
+
+export type ResearchOverrides = {
+  subreddits?: string[];
+  scholarQuery?: string;
+};
 
 export type SeatClaimText = Partial<Record<"gpt" | "claude" | "grok", string>>;
 
@@ -31,6 +37,7 @@ export async function gatherForRun(input: {
   reddit?: RedditClient;
   scholar?: ScholarClient;
   claims?: SeatClaimText;
+  overrides?: ResearchOverrides;
 }): Promise<EvidenceBundle | undefined> {
   if (!researchRequested(input.research)) return undefined;
   return gather(input);
@@ -43,6 +50,7 @@ export async function gather(input: {
   reddit?: RedditClient;
   scholar?: ScholarClient;
   claims?: SeatClaimText;
+  overrides?: ResearchOverrides;
 }): Promise<EvidenceBundle> {
   try {
     const retrieval = input.mode === "mock"
@@ -51,7 +59,7 @@ export async function gather(input: {
         wikipedia: input.wikipedia,
         reddit: input.reddit,
         scholar: input.scholar
-      }, input.claims);
+      }, input.claims, input.overrides);
     return bundleFromRetrieval(input.query, retrieval);
   } catch {
     return EMPTY(input.query);
@@ -66,12 +74,13 @@ async function loadFixtureEvidence(query: string): Promise<EvidenceRetrieval> {
 async function loadLiveEvidence(
   query: string,
   clients: SourceClients,
-  claims?: SeatClaimText
+  claims?: SeatClaimText,
+  overrides?: ResearchOverrides
 ): Promise<EvidenceRetrieval> {
   const [wikipedia, reddit, scholar] = await Promise.all([
-    settleRetrieval(() => loadSeatEvidence("gpt", query, clients, claims?.gpt)),
-    settleRetrieval(() => loadSeatEvidence("grok", query, clients, claims?.grok)),
-    settleRetrieval(() => loadSeatEvidence("claude", query, clients, claims?.claude))
+    settleRetrieval(() => loadSeatEvidence("gpt", query, clients, claims?.gpt, overrides)),
+    settleRetrieval(() => loadSeatEvidence("grok", query, clients, claims?.grok, overrides)),
+    settleRetrieval(() => loadSeatEvidence("claude", query, clients, claims?.claude, overrides))
   ]);
   return {
     items: [...wikipedia.items, ...reddit.items, ...scholar.items],
@@ -83,12 +92,22 @@ async function loadSeatEvidence(
   seat: "gpt" | "claude" | "grok",
   query: string,
   clients: SourceClients,
-  claim?: string
+  claim?: string,
+  overrides?: ResearchOverrides
 ): Promise<EvidenceRetrieval> {
   const adapter = sourceAdapterFor(seat);
   if (!adapter) return { items: [], failed: 0 };
-  const text = claim?.trim();
-  return adapter.retrieve(query, clients, text || undefined);
+  if (seat === "claude" && overrides?.scholarQuery?.trim()) {
+    return adapter.retrieve(buildSourceQuery(overrides.scholarQuery), clients);
+  }
+  const shaped = shapeSeatQuery(seat, query, claim);
+  if (seat === "grok" && overrides?.subreddits && overrides.subreddits.length > 0) {
+    return adapter.retrieve(shaped, {
+      ...clients,
+      reddit: { ...clients.reddit, subreddits: overrides.subreddits }
+    });
+  }
+  return adapter.retrieve(shaped, clients);
 }
 
 async function settleRetrieval(run: () => Promise<EvidenceRetrieval>): Promise<EvidenceRetrieval> {

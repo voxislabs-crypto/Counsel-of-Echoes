@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildSourceQuery, seatClaimText } from "./searchText.js";
+import { buildSourceQuery, seatClaimText, shapeSeatQuery } from "./searchText.js";
 import { gather, gatherForRun } from "./service.js";
 
 const question = "Should a local council prefer reliability?";
@@ -81,6 +81,51 @@ test("a seat with no claim still searches the question", async () => {
   });
 
   assert.equal(scholarQuery, question);
+});
+
+test("decision questions ask Reddit for objections and leave encyclopedic search alone", () => {
+  const claim = "CLAIM_TOKEN is the seat assertion.";
+  const factual = "What is the official height of Mount Everest?";
+  assert.equal(shapeSeatQuery("gpt", factual, claim), buildSourceQuery(factual, claim));
+  assert.equal(shapeSeatQuery("claude", question, claim), buildSourceQuery(question, claim));
+  assert.match(shapeSeatQuery("grok", question, claim), /objections/);
+  assert.match(shapeSeatQuery("grok", question, claim), /CLAIM_TOKEN/);
+  assert.doesNotMatch(shapeSeatQuery("gpt", question, claim), /objections/);
+  assert.equal(shapeSeatQuery("grok", factual), factual);
+  assert.ok(shapeSeatQuery("grok", `Should ${"Q".repeat(280)}`, claim).length <= 300);
+});
+
+test("a run can override the scholar query and the subreddit list", async () => {
+  let scholarQuery = "";
+  let subreddits: string[] = [];
+  await gather({
+    query: question,
+    mode: "live",
+    claims: {
+      claude: "Papers should carry abstracts.",
+      grok: "A minority view still matters."
+    },
+    overrides: {
+      scholarQuery: "override paper query about reliability",
+      subreddits: ["r/changemyview"]
+    },
+    wikipedia: { search: async () => [] },
+    scholar: {
+      search: async (input) => {
+        scholarQuery = input.query;
+        return [];
+      }
+    },
+    reddit: {
+      search: async (input) => {
+        subreddits = input.subreddits;
+        return [];
+      }
+    }
+  });
+
+  assert.equal(scholarQuery, "override paper query about reliability");
+  assert.deepEqual(subreddits, ["changemyview"]);
 });
 
 test("mock mode ignores claim text and uses fixtures", async () => {

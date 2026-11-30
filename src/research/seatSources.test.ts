@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { shapeSeatQuery } from "./searchText.js";
 import { sourceAdapterFor } from "./seatSources.js";
 import { gather } from "./service.js";
 import type { SearchLead } from "./types.js";
@@ -94,7 +95,7 @@ test("research on fills the shared bundle from the strategist adapter", async ()
     wikipedia: {
       now: () => now,
       search: async (query) => {
-        assert.equal(query, "Should a local council prefer reliability?");
+        assert.equal(query, shapeSeatQuery("gpt", "Should a local council prefer reliability?"));
         return [lead("Reliability", "https://en.wikipedia.org/wiki/Reliability")];
       },
       excerpt: async () => "Reliability is the chance a seat finishes its answer."

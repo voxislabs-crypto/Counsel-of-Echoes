@@ -54,7 +54,18 @@ export const evalCaseResultSchema = z.object({
   baselineScore: evalScoreSchema,
   deliberationMetrics: deliberationMetricsSchema,
   winner: z.enum(["council", "baseline", "tie"]),
-  rationale: z.string().min(1)
+  rationale: z.string().min(1),
+  routerAudit: z.object({
+    action: z.enum(["converse", "offer", "deliberate", "needs_question"]),
+    reason: z.string().min(1).max(300),
+    aligned: z.boolean()
+  }).optional(),
+  humanReview: z.object({
+    order: z.tuple([z.enum(["council", "baseline"]), z.enum(["council", "baseline"])]),
+    texts: z.tuple([z.string().min(1), z.string().min(1)]),
+    scores: z.tuple([z.number().min(0).max(5).nullable(), z.number().min(0).max(5).nullable()]),
+    note: z.string().max(500)
+  }).optional()
 });
 
 export const evalSuiteSummarySchema = z.object({
@@ -68,7 +79,8 @@ export const evalSuiteSummarySchema = z.object({
   minorityOverruledFrequency: z.number().min(0).max(1),
   minorityCorrectnessProxyRate: z.number().min(0).max(1),
   averageCouncilScore: z.number().min(0).max(30),
-  averageBaselineScore: z.number().min(0).max(30)
+  averageBaselineScore: z.number().min(0).max(30),
+  routerAlignmentRate: z.number().min(0).max(1).optional()
 });
 
 export const evalSuiteResultSchema = z.object({
@@ -77,7 +89,19 @@ export const evalSuiteResultSchema = z.object({
   mode: z.enum(["mock", "live", "ollama"]),
   baselineAgent: agentIdSchema,
   summary: evalSuiteSummarySchema,
-  results: z.array(evalCaseResultSchema).min(1)
+  results: z.array(evalCaseResultSchema).min(1),
+  regression: z.object({
+    previousEvalId: z.string().min(1),
+    councilScoreDelta: z.number(),
+    baselineScoreDelta: z.number(),
+    councilWinDelta: z.number().int(),
+    caseDeltas: z.array(z.object({
+      caseId: z.string().min(1),
+      councilDelta: z.number(),
+      baselineDelta: z.number(),
+      winnerChanged: z.boolean()
+    })).max(40)
+  }).optional()
 });
 
 export type EvalCase = z.infer<typeof evalCaseSchema>;

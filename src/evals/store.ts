@@ -49,6 +49,13 @@ export class EvalStore {
     return results.sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   }
 
+  async latest(mode?: EvalSuiteResult["mode"]): Promise<EvalSuiteResult | undefined> {
+    const listed = await this.list();
+    const match = listed.find((item) => !mode || item.mode === mode);
+    if (!match) return undefined;
+    return this.get(match.evalId);
+  }
+
   async get(evalId: string): Promise<EvalSuiteResult | undefined> {
     try {
       const target = path.join(this.baseDir, `${evalId}.json`);

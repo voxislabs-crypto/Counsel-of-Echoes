@@ -1,11 +1,13 @@
 import type { AgentId } from "./agents.js";
 import {
   runRequestSchema,
+  type Critique,
   type Proposal,
   type RunRequest,
   type RunRecord,
   type Synthesis
 } from "./schemas.js";
+import { bundleHasThreeSources, compareCritiqueRounds, priorCritiqueNote } from "./critiqueRounds.js";
 import { buildHeuristicJudgeSynthesis, buildResolutionTrace } from "./judge.js";
 import { settleSeatTasks } from "./proposalStage.js";
 import { outputFailurePayload, type OutputTrace } from "../providers/outputRecovery.js";
@@ -201,71 +203,51 @@ export class CouncilService {
 
       const evidence = await this.gatherEvidence(runId, request, mode, proposals);
 
-      const critiques = await settleSeatTasks(
-        providers.map((provider, index) => ({
-          agentId: provider.agentId,
-          modelName: provider.modelName,
-          run: async () => {
-            const target = proposals[(index + 1) % proposals.length];
-            await this.store.appendEvent(runId, {
-              runId,
-              type: "critique.started",
-              agentId: provider.agentId,
-              payload: {
-                targetAgentId: target.agentId
-              }
-            });
-
-            let outputTrace: OutputTrace | undefined;
-            let drafted;
-            try {
-              drafted = await provider.critique({
-                question: request.question,
-                context: contextForSeat(request, provider.agentId),
-                target,
-                peers: proposals.filter((proposal) => proposal.agentId !== provider.agentId),
-                evidence,
-                lens: request.lens,
-                onOutputTrace: (trace) => {
-                  outputTrace = trace;
-                }
-              });
-            } catch (error) {
-              const failure = outputFailurePayload(error);
-              await this.store.appendEvent(runId, {
-                runId,
-                type: "critique.failed",
-                agentId: provider.agentId,
-                payload: {
-                  message: failure.message,
-                  ...(failure.outputTrace ? { outputTrace: failure.outputTrace } : {})
-                }
-              });
-              throw error;
+      const firstPass = await this.collectCritiques(runId, providers, proposals, request, evidence, 1, "");
+      unknownEvidenceIdsStripped += firstPass.stripped;
+      let critiques = firstPass.critiques;
+      if ((request.critiqueRounds ?? 1) > 1) {
+        if (!bundleHasThreeSources(evidence)) {
+          await this.store.appendEvent(runId, {
+            runId,
+            type: "critique.round",
+            payload: {
+              requested: 2,
+              ran: false,
+              kept: "first",
+              reason: "A second critique waits for Wikipedia, Reddit, and Semantic Scholar in the same bundle."
             }
-            const sanitizedFindings = stripUnknownFindings(drafted.evidenceFindings, evidence);
-            unknownEvidenceIdsStripped += sanitizedFindings.stripped;
-            const critique = {
-              ...drafted,
-              evidenceFindings: sanitizedFindings.findings
-            };
-
-            await this.store.appendEvent(runId, {
-              runId,
-              type: "critique.completed",
-              agentId: provider.agentId,
-              payload: {
-                critique,
-                ...(outputTrace ? { outputTrace } : {}),
-                unknownEvidenceIdsStripped: sanitizedFindings.stripped
-              }
-            });
-
-            return critique;
-          }
-        })),
-        "Critique stage"
-      );
+          });
+        } else {
+          const secondPass = await this.collectCritiques(
+            runId,
+            providers,
+            proposals,
+            request,
+            evidence,
+            2,
+            priorCritiqueNote(critiques)
+          );
+          unknownEvidenceIdsStripped += secondPass.stripped;
+          const comparison = compareCritiqueRounds(critiques, secondPass.critiques, evidence);
+          const keepSecond = comparison.addedRebuttals > 0;
+          if (keepSecond) critiques = secondPass.critiques;
+          await this.store.appendEvent(runId, {
+            runId,
+            type: "critique.round",
+            payload: {
+              requested: 2,
+              ran: true,
+              kept: keepSecond ? "second" : "first",
+              addedRebuttals: comparison.addedRebuttals,
+              restated: comparison.restated,
+              reason: keepSecond
+                ? "Round 2 added a cross-source rebuttal."
+                : "Round 2 restated the first pass, so the first critiques stay."
+            }
+          });
+        }
+      }
 
       const judgeProvider = chooseJudgeProvider(providers);
       await this.store.appendEvent(runId, {
@@ -372,7 +354,8 @@ export class CouncilService {
       research: true,
       query: request.question,
       mode,
-      claims
+      claims,
+      overrides: request.researchOptions
     });
     if (!evidence) {
       return undefined;
@@ -402,6 +385,87 @@ export class CouncilService {
     });
 
     return evidence;
+  }
+
+  private async collectCritiques(
+    runId: string,
+    providers: CouncilProvider[],
+    proposals: Proposal[],
+    request: RunRequest,
+    evidence: EvidenceBundle | undefined,
+    round: number,
+    priorNote: string
+  ): Promise<{ critiques: Critique[]; stripped: number }> {
+    let stripped = 0;
+    const critiques = await settleSeatTasks(
+      providers.map((provider, index) => ({
+        agentId: provider.agentId,
+        modelName: provider.modelName,
+        run: async () => {
+          const target = proposals[(index + 1) % proposals.length];
+          await this.store.appendEvent(runId, {
+            runId,
+            type: "critique.started",
+            agentId: provider.agentId,
+            payload: {
+              targetAgentId: target.agentId,
+              round
+            }
+          });
+
+          let outputTrace: OutputTrace | undefined;
+          let drafted;
+          try {
+            drafted = await provider.critique({
+              question: request.question,
+              context: [contextForSeat(request, provider.agentId), priorNote].filter(Boolean).join("\n\n").slice(0, 12000),
+              target,
+              peers: proposals.filter((proposal) => proposal.agentId !== provider.agentId),
+              evidence,
+              lens: request.lens,
+              onOutputTrace: (trace) => {
+                outputTrace = trace;
+              }
+            });
+          } catch (error) {
+            const failure = outputFailurePayload(error);
+            await this.store.appendEvent(runId, {
+              runId,
+              type: "critique.failed",
+              agentId: provider.agentId,
+              payload: {
+                message: failure.message,
+                ...(failure.outputTrace ? { outputTrace: failure.outputTrace } : {})
+              }
+            });
+            throw error;
+          }
+          const sanitizedFindings = stripUnknownFindings(drafted.evidenceFindings, evidence);
+          stripped += sanitizedFindings.stripped;
+          const critique = {
+            ...drafted,
+            evidenceFindings: sanitizedFindings.findings
+          };
+
+          await this.store.appendEvent(runId, {
+            runId,
+            type: "critique.completed",
+            agentId: provider.agentId,
+            payload: {
+              critique,
+              round,
+              ...(outputTrace ? { outputTrace } : {}),
+              unknownEvidenceIdsStripped: sanitizedFindings.stripped
+            }
+          });
+
+          return critique;
+        }
+      })),
+      "Critique stage"
+    );
+
+    return { critiques, stripped };
   }
 
   private async streamText(runId: string, agentId: AgentId, text: string): Promise<void> {

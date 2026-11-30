@@ -77,6 +77,20 @@ function renderReport(result: EvalSuiteResult): void {
   console.log(`- Challenge absent: ${toPercent(result.summary.challengeAbsentFrequency)}`);
   console.log(`- Minority overruled: ${toPercent(result.summary.minorityOverruledFrequency)}`);
   console.log(`- Minority correctness proxy: ${toPercent(result.summary.minorityCorrectnessProxyRate)}`);
+  if (result.summary.routerAlignmentRate !== undefined) {
+    console.log(`- Router alignment: ${toPercent(result.summary.routerAlignmentRate)}`);
+  }
+  if (result.regression) {
+    console.log(`- Versus ${result.regression.previousEvalId}: council ${signed(result.regression.councilScoreDelta)}, baseline ${signed(result.regression.baselineScoreDelta)}, council wins ${signed(result.regression.councilWinDelta)}`);
+    const changed = result.regression.caseDeltas.filter((item) => item.winnerChanged || item.councilDelta < 0);
+    if (changed.length > 0) {
+      console.log(`- Regressions: ${changed.map((item) => `${item.caseId} council ${signed(item.councilDelta)}`).join("; ")}`);
+    }
+  }
+}
+
+function signed(value: number): string {
+  return value > 0 ? `+${value}` : String(value);
 }
 
 function toPercent(value: number): string {

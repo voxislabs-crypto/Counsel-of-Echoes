@@ -266,6 +266,20 @@ button:disabled {
   color: #f0b4a4;
 }
 
+.agent-card.speaking {
+  box-shadow: 0 0 0 2px var(--accent), 0 22px 48px var(--agent-shadow);
+}
+
+.agent-card.interrupted {
+  animation: interrupt 0.45s ease;
+}
+
+@keyframes interrupt {
+  0% { transform: translateX(0); }
+  40% { transform: translateX(-6px); }
+  100% { transform: translateX(0); }
+}
+
 .agent-head {
   display: flex;
   align-items: center;
@@ -445,6 +459,27 @@ button:disabled {
   margin: 0;
   color: var(--muted);
   line-height: 1.5;
+}
+
+.resolution-trace,
+.eval-case {
+  margin-top: 12px;
+}
+
+.resolution-trace li,
+.eval-case p {
+  margin: 0 0 6px;
+  line-height: 1.45;
+}
+
+.replay-row,
+.eval-library {
+  margin-top: 16px;
+}
+
+.eval-library summary {
+  cursor: pointer;
+  margin-bottom: 10px;
 }
 
 .composer {

@@ -109,7 +109,12 @@ export const runRequestSchema = z.object({
   seatContexts: z.record(z.string(), z.string().max(4000)).optional(),
   mode: z.enum(["mock", "live", "ollama"]).optional(),
   research: z.boolean().optional().default(false),
-  lens: z.enum(["general", "code"]).optional().default("general")
+  lens: z.enum(["general", "code"]).optional().default("general"),
+  critiqueRounds: z.number().int().min(1).max(2).optional(),
+  researchOptions: z.object({
+    subreddits: z.array(z.string().min(1).max(40)).max(8).optional(),
+    scholarQuery: z.string().min(1).max(300).optional()
+  }).optional()
 });
 
 export const councilEventTypeSchema = z.enum([
@@ -125,6 +130,7 @@ export const councilEventTypeSchema = z.enum([
   "critique.started",
   "critique.completed",
   "critique.failed",
+  "critique.round",
   "synthesis.started",
   "synthesis.fallback",
   "synthesis.completed",

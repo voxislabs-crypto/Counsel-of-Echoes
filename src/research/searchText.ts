@@ -14,6 +14,26 @@ export function buildSourceQuery(question: string, claim?: string, limit = SEARC
   return [questionText, claimText].filter(Boolean).join(" ").slice(0, limit);
 }
 
+export type ResearchSeat = "gpt" | "claude" | "grok";
+
+const DECISION = /\b(?:should|versus|vs\.?|between)\b/i;
+
+// Strategist and Analyst queries stay the subject. Extra keywords drown
+// encyclopedic and paper search. A decision question asks Reddit for objections.
+export function shapeSeatQuery(
+  seat: ResearchSeat,
+  question: string,
+  claim?: string,
+  limit = SEARCH_TEXT_LIMIT
+): string {
+  const base = buildSourceQuery(question, claim, limit);
+  if (!base || seat !== "grok" || !DECISION.test(question)) return base;
+  const cue = "objections";
+  const room = limit - cue.length - 1;
+  if (room < 24) return base.slice(0, limit);
+  return `${base.slice(0, room)} ${cue}`;
+}
+
 export function seatClaimText(statements: string[]): string | undefined {
   const parts: string[] = [];
   for (const statement of statements) {
