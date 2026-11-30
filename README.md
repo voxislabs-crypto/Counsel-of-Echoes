@@ -6,7 +6,7 @@ The chamber remains a bounded state machine:
 
 1. Fan out the same question to multiple seats.
 2. Collect typed proposals.
-3. Run one critique pass.
+3. Run one critique pass. A second pass runs only when it is requested, the evidence bundle holds Wikipedia, Reddit, and a paper, and the second pass adds a cross-source rebuttal.
 4. Synthesize a single verdict.
 5. Stream the run to a live round-table UI.
 
@@ -55,9 +55,10 @@ Core loop:
 
 ```text
 Question
-	-> optional pre-research evidence bundle
-	-> parallel proposals
-	-> single critique pass
+	-> proposals (parallel; one seat at a time on Ollama)
+	-> optional evidence bundle, after proposals, when research is on
+	-> one critique pass
+	-> optional second critique
 	-> synthesis
 	-> streamed verdict
 ```
@@ -131,7 +132,13 @@ npm run eval:benchmark:report:mock
 
 ## Research
 
-A run can set `research: true`. Before proposals, the chamber gathers one evidence bundle for the question. Mock mode uses deterministic fixtures. Live mode uses Wikipedia's public API through a fetch guard that allows only http(s), caps redirects, time, and bytes, and refuses private, loopback, and link-local addresses after DNS resolution. Seats do not get tools. Evidence is a typed bundle on the provider input, rendered with data delimiters. Claim ids are namespaced per seat (`gpt:c1`). Citations that are not in the bundle are stripped and counted. Contradicted claims take a score penalty and cannot be accepted. Unsupported claims are pushed toward `monitor`.
+A run can set `research: true`. Proposals run first. The chamber then gathers one shared evidence bundle. A research-off run skips gathering. Mock mode uses deterministic fixtures and does not call the network. Ollama and live mode call three adapters: the Strategist reads Wikipedia, the Chaos Gremlin reads Reddit, and the Analyst reads papers. Each adapter searches the question plus that seat's own claims, returns at most 3 items, and the bundle holds at most 9. Fetches allow only http(s), cap redirects, time, and bytes, and refuse private, loopback, and link-local addresses after DNS resolution.
+
+The Analyst asks Semantic Scholar first and, when that search is empty or refused, asks arXiv once. Paper items stay `sourceKind: scholar`. Set `SEMANTIC_SCHOLAR_API_KEY` to send `x-api-key`. Reddit's public JSON is forbidden, so the Chaos Gremlin uses a script app on `oauth.reddit.com` when `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USERNAME`, and `REDDIT_PASSWORD` are set. `REDDIT_OTP` is optional. Without those, Reddit contributes no items. Put the values in `.env`. They are not committed.
+
+The default is one critique. `critiqueRounds: 2`, or the chamber checkbox, asks for a second pass only when that bundle contains Wikipedia, Reddit, and a paper. Round 2 replaces the first critiques only when it adds a cross-source rebuttal. A restatement keeps the first pass.
+
+Seats do not get tools. Evidence is a typed bundle on the provider input, rendered with data delimiters. Claim ids are namespaced per seat (`gpt:c1`). Citations that are not in the bundle are stripped and counted. Contradicted claims take a score penalty and cannot be accepted. Unsupported claims are pushed toward `monitor`.
 
 `ollama` runs three local seats through Ollama: Strategist on `llama3.1:8b`, Analyst on `mistral:7b`, and Chaos Gremlin on `qwen2.5:7b`. Voxis stays out. Each request sets `num_ctx` to 8192. Point `OLLAMA_URL` at the daemon, or leave the default `http://localhost:11434`.
 
