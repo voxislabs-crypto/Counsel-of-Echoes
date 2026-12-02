@@ -1,7 +1,6 @@
 import {
   critiqueSchema,
   proposalSchema,
-  synthesisSchema,
   type Critique,
   type Proposal,
   type Synthesis
@@ -16,6 +15,7 @@ import { critiqueFieldLines, recoverCritique } from "./critiqueOutput.js";
 import { normalizeProposalRecord } from "./proposalNormalize.js";
 import { StructuredOutputError } from "./outputRecovery.js";
 import { claimContractLines, proposalFieldLines, recoverProposal } from "./proposalOutput.js";
+import { acceptJudgeSynthesis, JudgeSchemaError, describeJudgeFailure } from "../core/judgeFailure.js";
 import type { CouncilProvider, CritiqueInput, ProposalInput, SynthesisInput } from "./types.js";
 
 export { claimContractLines, proposalFieldLines, recoverProposal as resolveOllamaProposal };
@@ -271,9 +271,15 @@ export function buildSynthesisPrompt(input: SynthesisInput): string {
 }
 
 async function synthesize(config: OllamaProviderConfig, modelName: string, input: SynthesisInput): Promise<Synthesis> {
-  const raw = await chat(config, modelName, config.systemPrompt, buildSynthesisPrompt(input));
-
-  return synthesisSchema.parse(raw);
+  const identity = { judgeAgentId: config.agentId, modelName };
+  let raw: unknown;
+  try {
+    raw = await chat(config, modelName, config.systemPrompt, buildSynthesisPrompt(input));
+    return acceptJudgeSynthesis(raw, identity);
+  } catch (error) {
+    if (error instanceof JudgeSchemaError) throw error;
+    throw new JudgeSchemaError(describeJudgeFailure({ ...identity, error, raw }));
+  }
 }
 
 async function chat(

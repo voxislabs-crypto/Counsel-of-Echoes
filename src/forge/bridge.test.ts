@@ -26,17 +26,24 @@ function successRunner(forgeRoot: string, outcome: string): {
     calls,
     runner: async (invocation) => {
       calls.push({ args: invocation.args, env: invocation.env });
+      const taskText = invocation.args.at(-1) ?? "";
       const taskDir = path.join(forgeRoot, "workspace", "tasks", "task-1");
       await mkdir(path.join(taskDir, "outputs"), { recursive: true });
+      await writeFile(path.join(taskDir, "task.txt"), taskText, "utf8");
       await writeFile(path.join(taskDir, "state.json"), JSON.stringify({
         final_outcome: outcome,
-        verification_status: outcome === "investigation_complete" ? "not_run" : "passed"
+        verification_status: outcome === "investigation_complete" ? "not_run" : "passed",
+        task: taskText
       }), "utf8");
       await writeFile(path.join(taskDir, "outputs", "synthesis.md"), "Evidence from the repository.\n", "utf8");
       return {
         code: 0,
         signal: null,
-        stdout: `FORGE_TASK_METADATA: ${JSON.stringify({ task_id: "task-1", task_dir: taskDir })}`,
+        stdout: `FORGE_TASK_METADATA: ${JSON.stringify({
+          task_id: "task-1",
+          task_dir: taskDir,
+          state_path: path.join(taskDir, "state.json")
+        })}`,
         stderr: "OPENAI_API_KEY=sk-supersecretvalue",
         timedOut: false,
         cancelled: false
@@ -297,6 +304,10 @@ test("provider secrets are removed from the forge environment", () => {
   assert.equal(env.OPENAI_API_KEY, undefined);
   assert.equal(env.COE_FORGE_BRIDGE, undefined);
   assert.equal(redact("token sk-supersecretvalue").includes("sk-supersecretvalue"), false);
+  assert.equal(redact("ghp_supersecretvalue").includes("ghp_supersecretvalue"), false);
+  assert.equal(redact("github_pat_supersecretvalue").includes("github_pat_supersecretvalue"), false);
+  assert.equal(redact("xai-supersecretvalue").includes("xai-supersecretvalue"), false);
+  assert.equal(redact("API_KEY = sk-supersecretvalue").includes("sk-supersecretvalue"), false);
 });
 
 test("a forge process is stopped at the timeout", async () => {

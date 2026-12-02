@@ -13,11 +13,27 @@ const REQUEST_HEADERS = {
 };
 
 export class SafeFetchError extends Error {
-  constructor(message: string) {
+  readonly status?: number;
+  readonly retryAfterMs?: number;
+
+  constructor(message: string, details?: { status?: number; retryAfterMs?: number }) {
     super(message);
     this.name = "SafeFetchError";
+    this.status = details?.status;
+    this.retryAfterMs = details?.retryAfterMs;
   }
 }
+
+export type SafeFetchInit = {
+  method?: "GET" | "POST";
+  body?: string;
+};
+
+export type ResearchFetch = (
+  url: string,
+  headers: Record<string, string>,
+  init?: SafeFetchInit
+) => Promise<string>;
 
 export type SafeFetchResult = {
   finalUrl: string;
@@ -25,18 +41,53 @@ export type SafeFetchResult = {
   text: string;
 };
 
+const MAX_RETRY_AFTER_MS = 60_000;
+const MAX_POST_BYTES = 16_384;
+
+export function retryAfterToMs(value: string | undefined, nowMs: number): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isFinite(seconds) || seconds < 0) return undefined;
+    return Math.min(Math.round(seconds * 1000), MAX_RETRY_AFTER_MS);
+  }
+  const date = Date.parse(trimmed);
+  if (!Number.isFinite(date)) return undefined;
+  return Math.min(Math.max(0, date - nowMs), MAX_RETRY_AFTER_MS);
+}
+
+export async function fetchPublicText(
+  url: string,
+  headers?: Record<string, string>,
+  init?: SafeFetchInit
+): Promise<string> {
+  const response = await safeFetch(url, undefined, headers, init);
+  return response.text;
+}
+
 export async function safeFetch(
   rawUrl: string,
   parentSignal?: AbortSignal,
-  headers?: Record<string, string>
+  headers?: Record<string, string>,
+  init?: SafeFetchInit
 ): Promise<SafeFetchResult> {
+  const method = init?.method ?? "GET";
+  const body = method === "POST" ? init?.body ?? "" : undefined;
+  if (body !== undefined && Buffer.byteLength(body) > MAX_POST_BYTES) {
+    throw new SafeFetchError("Request body exceeded the size cap");
+  }
+
   let current = rawUrl;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const target = await assertPublicHttpUrl(current);
-    const response = await requestOnce(target, parentSignal, { ...REQUEST_HEADERS, ...headers });
+    const response = await requestOnce(target, parentSignal, { ...REQUEST_HEADERS, ...headers }, method, body);
 
     if (response.status >= 300 && response.status < 400) {
+      if (method === "POST") {
+        throw new SafeFetchError("POST redirect was not followed", { status: response.status });
+      }
       const location = response.location;
       if (!location || hop === MAX_REDIRECTS) {
         throw new SafeFetchError("Redirect cap exceeded");
@@ -46,7 +97,10 @@ export async function safeFetch(
     }
 
     if (response.status < 200 || response.status >= 300) {
-      throw new SafeFetchError(`Fetch failed with ${response.status}`);
+      throw new SafeFetchError(`Fetch failed with ${response.status}`, {
+        status: response.status,
+        retryAfterMs: retryAfterToMs(response.retryAfter, Date.now())
+      });
     }
 
     const text = response.contentType.includes("html") ? htmlToText(response.body) : response.body;
@@ -172,17 +226,24 @@ type FetchResponse = {
   location?: string;
   contentType: string;
   body: string;
+  retryAfter?: string;
 };
 
 function requestOnce(
   target: VettedUrl,
   parentSignal: AbortSignal | undefined,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  method: "GET" | "POST",
+  body: string | undefined
 ): Promise<FetchResponse> {
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
   const signal = parentSignal ? AbortSignal.any([parentSignal, timeout]) : timeout;
   const lib = target.url.protocol === "https:" ? https : http;
   const family = isIP(target.address) as 4 | 6;
+  const requestHeaders = { ...headers };
+  if (body !== undefined) {
+    requestHeaders["Content-Length"] = String(Buffer.byteLength(body));
+  }
 
   return new Promise((resolve, reject) => {
     const request = lib.request({
@@ -190,8 +251,8 @@ function requestOnce(
       hostname: target.url.hostname,
       port: target.url.port || undefined,
       path: `${target.url.pathname}${target.url.search}`,
-      method: "GET",
-      headers,
+      method,
+      headers: requestHeaders,
       servername: target.url.hostname,
       // Node calls this with all:true when it races address families.
       // A bare address string is then read as an address object and comes out undefined.
@@ -222,9 +283,10 @@ function requestOnce(
       response.on("end", () => {
         resolve({
           status: response.statusCode ?? 0,
-          location: response.headers.location,
+          location: headerString(response.headers.location),
           contentType: String(response.headers["content-type"] ?? ""),
-          body: Buffer.concat(chunks).toString("utf8")
+          body: Buffer.concat(chunks).toString("utf8"),
+          retryAfter: headerString(response.headers["retry-after"])
         });
       });
       response.on("error", fail);
@@ -240,8 +302,14 @@ function requestOnce(
     signal.addEventListener("abort", abort, { once: true });
     request.on("error", reject);
     request.on("close", () => signal.removeEventListener("abort", abort));
+    if (body !== undefined) request.write(body);
     request.end();
   });
+}
+
+function headerString(value: string | string[] | undefined): string | undefined {
+  if (Array.isArray(value)) return value[0];
+  return value;
 }
 
 function decodeEntities(value: string): string {

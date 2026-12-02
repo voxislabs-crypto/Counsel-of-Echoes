@@ -66,6 +66,28 @@ test("a missing run or a verdict-less completion is a failure", () => {
   }, { type: "run.completed" });
   assert.equal(traced.status, "completed");
   if (traced.status !== "completed") return;
+  assert.match(traced.content, /Confidence: medium/);
   assert.match(traced.content, /Resolution trace:/);
+
+  const detailed = classifyDeliberation({
+    runId: "run",
+    status: "completed",
+    synthesis: {
+      finalAnswer: "Keep the event log.",
+      confidenceBand: "low",
+      confidenceDetail: {
+        consensus: "medium",
+        evidence: "low",
+        claimScore: "low",
+        note: "Three signals."
+      },
+      disagreements: [],
+      uncertainties: [],
+      resolutionTrace: []
+    }
+  }, { type: "run.completed" });
+  assert.equal(detailed.status, "completed");
+  if (detailed.status !== "completed") return;
+  assert.match(detailed.content, /consensus medium; evidence low; claim score low/);
   assert.match(traced.content, /accepted \(unchecked\): The event log is the source of truth/);
 });

@@ -1,5 +1,6 @@
 import { agentProfiles, type AgentId } from "../core/agents.js";
-import { synthesisSchema, type Critique, type Proposal, type Synthesis } from "../core/schemas.js";
+import { acceptJudgeSynthesis, describeJudgeFailure, JudgeSchemaError } from "../core/judgeFailure.js";
+import { type Critique, type Proposal, type Synthesis } from "../core/schemas.js";
 import { recoverCritique } from "./critiqueOutput.js";
 import { recoverProposal } from "./proposalOutput.js";
 import type { CouncilProvider, CritiqueInput, ProposalInput, SynthesisInput } from "./types.js";
@@ -222,8 +223,15 @@ export class LiveProvider implements CouncilProvider {
       "A contradicted claim cannot be accepted. Unsupported evidence pushes the claim toward monitor. You have no tools."
     ].join("\n");
 
-    const raw = await this.requestJson(system, user);
-    return synthesisSchema.parse(raw);
+    const identity = { judgeAgentId: this.agentId, modelName: this.modelName };
+    let raw: unknown;
+    try {
+      raw = await this.requestJson(system, user);
+      return acceptJudgeSynthesis(raw, identity);
+    } catch (error) {
+      if (error instanceof JudgeSchemaError) throw error;
+      throw new JudgeSchemaError(describeJudgeFailure({ ...identity, error, raw }));
+    }
   }
 
   async respond(prompt: string): Promise<string> {

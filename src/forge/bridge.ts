@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { implementationPacketSchema, type ImplementationPacket } from "../contracts/schemas.js";
 import { ENGINEERING_TASK_TYPES, type EngineeringTaskType } from "./orchestration.js";
@@ -65,6 +65,10 @@ const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 const OUTPUT_CAP = 200_000;
 const STATE_CAP = 1_000_000;
 const EXCERPT_CAP = 2000;
+const TASK_ID_SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
+const PROVENANCE_ID_SAFE = /^eng_[A-Za-z0-9_-]{8,100}$/;
+
+export const INVOCATION_LABEL = "Council-Invocation:";
 
 export class ForgeBridgeError extends Error {
   constructor(readonly code: string, message: string) {
@@ -177,6 +181,8 @@ export class ForgeBridge {
   private readonly now: () => string;
   private readonly createId: () => string;
   private readonly parentEnv: NodeJS.ProcessEnv;
+  private readonly claimed = new Set<string>();
+  private claimQueue: Promise<void> = Promise.resolve();
 
   constructor(options: BridgeOptions) {
     if (!options.forgeRoot.trim()) throw new ForgeBridgeError("forge_root", "Forge root is required.");
@@ -221,20 +227,28 @@ export class ForgeBridge {
     await assertDirectory(prepared.repository);
     const started = this.now();
     const taskId = this.createId();
-    const taskText = taskTextFor(prepared);
+    await this.claimTaskId(taskId);
+    const invocationId = `coeinv_${randomUUID().replace(/-/g, "")}`;
+    const taskText = taskTextFor(prepared, invocationId);
     const args = buildForgeArgs(prepared, taskText);
     assertArgv(args);
-    const result = await this.runner({
-      command: this.pythonExecutable,
-      args,
-      cwd: this.forgeRoot,
-      env: scrubEnv(this.parentEnv),
-      timeoutMs: prepared.timeoutMs,
-      signal: request.signal
-    });
-    const record = await this.recordFrom(taskId, prepared, started, result);
-    await this.persist(record);
-    return record;
+    const knownTasks = await snapshotTaskNames(this.forgeRoot);
+    try {
+      const result = await this.runner({
+        command: this.pythonExecutable,
+        args,
+        cwd: this.forgeRoot,
+        env: scrubEnv(this.parentEnv),
+        timeoutMs: prepared.timeoutMs,
+        signal: request.signal
+      });
+      const record = await this.recordFrom(taskId, invocationId, knownTasks, prepared, started, result);
+      await this.persist(record);
+      return record;
+    } catch (error) {
+      if (!(error instanceof ForgeBridgeError && error.code === "provenance")) this.claimed.delete(taskId);
+      throw error;
+    }
   }
 
   private prepare(request: EngineeringRequest): Prepared {
@@ -288,28 +302,33 @@ export class ForgeBridge {
 
   private async recordFrom(
     taskId: string,
+    invocationId: string,
+    knownTasks: Map<string, Set<string>>,
     prepared: Prepared,
     started: string,
     result: ForgeRunResult
   ): Promise<EngineeringRecord> {
-    const metadata = readMetadata(result.stdout);
-    const confined = metadata ? await confineTaskDir(this.forgeRoot, metadata.task_dir) : null;
-    const state = confined ? await readState(confined.statePath) : null;
-    const outcome = typeof state?.final_outcome === "string" ? state.final_outcome : null;
-    const verification = typeof state?.verification_status === "string" ? state.verification_status : null;
-    const missing = confined === null && !result.cancelled && !result.timedOut
-      ? metadata
-        ? "Forge reported a task directory outside the Forge root."
-        : "Forge did not report a task directory."
+    const metadata = readFirstMetadata(result.stdout);
+    const bound = result.cancelled || result.timedOut
+      ? null
+      : await bindInvocation(this.forgeRoot, invocationId, knownTasks, metadata);
+    const state = bound ? await readState(path.join(bound.taskDir, "state.json")) : null;
+    const rawOutcome = typeof state?.final_outcome === "string" ? state.final_outcome : null;
+    const outcome = rawOutcome && (COMPLETED_OUTCOMES.has(rawOutcome) || FAILED_OUTCOMES.has(rawOutcome))
+      ? rawOutcome
       : null;
-    const status = missing ? "failed" : statusFrom(result, outcome);
-    const failure = status === "completed" ? null : failureText(result, missing);
-    const artifacts = confined ? await listArtifacts(confined.taskDir) : [];
-    const excerpt = confined ? await readExcerpts(confined.taskDir) : "";
+    const verification = outcome && typeof state?.verification_status === "string"
+      ? state.verification_status.slice(0, 200)
+      : null;
+    const problem = evidenceProblem(result, metadata, bound, state, outcome);
+    const status = statusFrom(result, outcome, problem === null);
+    const failure = status === "completed" ? null : failureText(result, problem);
+    const artifacts = bound && state ? await listArtifacts(bound.taskDir) : [];
+    const excerpt = status === "completed" && bound ? redact(await readExcerpts(bound.taskDir)) : "";
     return {
       schema_version: 1,
       task_id: taskId,
-      forge_task_id: confined && typeof metadata?.task_id === "string" ? metadata.task_id : null,
+      forge_task_id: bound ? bound.taskId : null,
       conversation_id: prepared.request.conversationId ?? null,
       requesting_role: prepared.request.requestingRole?.trim() || "conversation",
       reason: prepared.request.reason.trim(),
@@ -334,15 +353,40 @@ export class ForgeBridge {
     };
   }
 
-  private async persist(record: EngineeringRecord): Promise<void> {
+  private claimTaskId(taskId: string): Promise<void> {
+    const run = this.claimQueue.then(() => this.claimTaskIdNow(taskId));
+    this.claimQueue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  private async claimTaskIdNow(taskId: string): Promise<void> {
+    if (!PROVENANCE_ID_SAFE.test(taskId)) {
+      throw new ForgeBridgeError("provenance", "The task id cannot be used as a provenance record.");
+    }
+    if (this.claimed.has(taskId)) {
+      throw new ForgeBridgeError("provenance", "A provenance record already exists for this task id.");
+    }
     await mkdir(this.storeDir, { recursive: true });
-    const target = path.join(this.storeDir, `${record.task_id}.json`);
-    const temporary = `${target}.${process.pid}.tmp`;
-    await writeFile(temporary, JSON.stringify(record, null, 2) + "\n", "utf8");
     try {
-      await rename(temporary, target);
+      await lstat(path.join(this.storeDir, `${taskId}.json`));
     } catch (error) {
-      await rm(temporary, { force: true });
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        this.claimed.add(taskId);
+        return;
+      }
+      throw error;
+    }
+    throw new ForgeBridgeError("provenance", "A provenance record already exists for this task id.");
+  }
+
+  private async persist(record: EngineeringRecord): Promise<void> {
+    const target = path.join(this.storeDir, `${record.task_id}.json`);
+    try {
+      await writeFile(target, JSON.stringify(record, null, 2) + "\n", { encoding: "utf8", flag: "wx" });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        throw new ForgeBridgeError("provenance", "A provenance record already exists for this task id.");
+      }
       throw error;
     }
   }
@@ -403,8 +447,11 @@ export function scrubEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 export function redact(text: string): string {
   return text
-    .replace(/\b[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)\w*=\S+/gi, "[redacted]")
+    .replace(/\b[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)\w*\s*=\s*\S+/gi, "[redacted]")
     .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
+    .replace(/\bghp_[A-Za-z0-9_]{8,}\b/g, "[redacted]")
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{8,}\b/g, "[redacted]")
+    .replace(/\bxai-[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
     .replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
     .slice(0, 2000);
 }
@@ -514,8 +561,8 @@ function modeFor(taskType: EngineeringTaskType): EngineeringRecord["execution_mo
   return "investigation";
 }
 
-function taskTextFor(prepared: Prepared): string {
-  const lines = [prepared.request.objective.trim()];
+function taskTextFor(prepared: Prepared, invocationId: string): string {
+  const lines = [`${INVOCATION_LABEL} ${invocationId}`, "", prepared.request.objective.trim()];
   if (prepared.constraints.length > 0) {
     lines.push("", "Constraints:", ...prepared.constraints.map((item) => `- ${item}`));
   }
@@ -584,16 +631,15 @@ async function assertDirectory(repository: string): Promise<void> {
   }
 }
 
-function readMetadata(stdout: string): { task_id: string; task_dir: string; state_path?: string } | null {
-  let found: { task_id: string; task_dir: string; state_path?: string } | null = null;
+function readFirstMetadata(stdout: string): { task_id: string; task_dir: string; state_path?: string } | null {
+  const marker = "FORGE_TASK_METADATA: ";
   for (const line of stdout.split(/\r?\n/)) {
-    const marker = "FORGE_TASK_METADATA: ";
     const index = line.indexOf(marker);
     if (index < 0) continue;
     try {
       const parsed = JSON.parse(line.slice(index + marker.length)) as { task_id?: unknown; task_dir?: unknown; state_path?: unknown };
       if (typeof parsed.task_dir !== "string" || typeof parsed.task_id !== "string") continue;
-      found = {
+      return {
         task_id: parsed.task_id,
         task_dir: parsed.task_dir,
         ...(typeof parsed.state_path === "string" ? { state_path: parsed.state_path } : {})
@@ -602,25 +648,113 @@ function readMetadata(stdout: string): { task_id: string; task_dir: string; stat
       continue;
     }
   }
-  return found;
+  return null;
 }
 
-async function confineTaskDir(
-  forgeRoot: string,
-  taskDir: string
-): Promise<{ taskDir: string; statePath: string } | null> {
-  let root: string;
-  let resolved: string;
+function pathKey(value: string): string {
+  const resolved = path.resolve(value);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function evidenceProblem(
+  result: ForgeRunResult,
+  metadata: { task_id: string; task_dir: string } | null,
+  bound: { taskDir: string } | null,
+  state: Record<string, unknown> | null,
+  outcome: string | null
+): string | null {
+  if (result.cancelled || result.timedOut) return null;
+  if (!metadata) return "Forge did not report task metadata.";
+  if (!bound) return "Forge task metadata did not match this invocation.";
+  if (!state) return "Forge did not report a task state file.";
+  if (!outcome) return "Forge did not report a recognized outcome.";
+  return null;
+}
+
+async function taskRoots(forgeRoot: string): Promise<string[]> {
+  const roots = [path.resolve(forgeRoot, "workspace", "tasks")];
+  const configPath = path.join(forgeRoot, "config", "agents.json");
   try {
-    root = await realpath(forgeRoot);
-    resolved = await realpath(taskDir);
+    const info = await lstat(configPath);
+    if (!info.isFile() || info.isSymbolicLink() || info.size > STATE_CAP) return roots;
+    const parsed = JSON.parse(await readFile(configPath, "utf8")) as { defaults?: { task_root?: unknown } };
+    const relative = parsed.defaults?.task_root;
+    if (typeof relative !== "string" || !relative.trim() || path.isAbsolute(relative)) return roots;
+    const parts = relative.split(/[\\/]+/);
+    if (parts.some((part) => part === "" || part === "." || part === "..")) return roots;
+    const resolved = path.resolve(forgeRoot, relative);
+    if (!inside(path.resolve(forgeRoot), resolved)) return roots;
+    if (!roots.some((item) => pathKey(item) === pathKey(resolved))) roots.push(resolved);
+  } catch {
+    return roots;
+  }
+  return roots;
+}
+
+async function snapshotTaskNames(forgeRoot: string): Promise<Map<string, Set<string>>> {
+  const snapshots = new Map<string, Set<string>>();
+  for (const root of await taskRoots(forgeRoot)) {
+    const names = new Set<string>();
+    try {
+      const entries = await readdir(root, { withFileTypes: true });
+      for (const entry of entries) {
+        if (entry.isDirectory() && !entry.isSymbolicLink()) names.add(entry.name);
+      }
+    } catch {
+      // The task root is created when Forge starts the first task.
+    }
+    snapshots.set(pathKey(root), names);
+  }
+  return snapshots;
+}
+
+async function containsMarker(taskDir: string, invocationId: string): Promise<boolean> {
+  const expected = `${INVOCATION_LABEL} ${invocationId}`;
+  for (const name of ["task.txt", "task.json", "state.json"]) {
+    const full = path.join(taskDir, name);
+    if (!inside(taskDir, full)) continue;
+    try {
+      const info = await lstat(full);
+      if (!info.isFile() || info.isSymbolicLink() || info.size > STATE_CAP) continue;
+      const text = await readFile(full, "utf8");
+      if (text.includes(expected)) return true;
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
+async function bindInvocation(
+  forgeRoot: string,
+  invocationId: string,
+  knownTasks: Map<string, Set<string>>,
+  metadata: { task_id: string; task_dir: string; state_path?: string } | null
+): Promise<{ taskDir: string; taskId: string } | null> {
+  if (!metadata || !TASK_ID_SAFE.test(metadata.task_id)) return null;
+  const taskDir = path.resolve(metadata.task_dir);
+  if (path.basename(taskDir) !== metadata.task_id) return null;
+  const known = knownTasks.get(pathKey(path.dirname(taskDir)));
+  if (!known || known.has(metadata.task_id)) return null;
+  if (metadata.state_path && pathKey(metadata.state_path) !== pathKey(path.join(taskDir, "state.json"))) return null;
+  let info;
+  try {
+    info = await lstat(taskDir);
   } catch {
     return null;
   }
-  if (!inside(root, resolved)) return null;
-  const statePath = path.join(resolved, "state.json");
-  if (!inside(resolved, statePath)) return null;
-  return { taskDir: resolved, statePath };
+  if (info.isSymbolicLink() || !info.isDirectory()) return null;
+  let rootReal: string;
+  let dirReal: string;
+  try {
+    rootReal = await realpath(forgeRoot);
+    dirReal = await realpath(taskDir);
+  } catch {
+    return null;
+  }
+  if (!inside(rootReal, dirReal)) return null;
+  if (!(await containsMarker(taskDir, invocationId))) return null;
+  return { taskDir: dirReal, taskId: metadata.task_id };
 }
 
 async function readState(statePath: string): Promise<Record<string, unknown> | null> {
@@ -635,13 +769,17 @@ async function readState(statePath: string): Promise<Record<string, unknown> | n
   }
 }
 
-function statusFrom(result: ForgeRunResult, outcome: string | null): EngineeringStatus {
+function statusFrom(
+  result: ForgeRunResult,
+  outcome: string | null,
+  evidenceReady: boolean
+): EngineeringStatus {
   if (result.cancelled) return "cancelled";
   if (result.timedOut) return "timed_out";
-  if (result.spawnError || result.code !== 0) return "failed";
+  if (!evidenceReady || result.spawnError || result.code !== 0) return "failed";
   if (outcome && FAILED_OUTCOMES.has(outcome)) return "failed";
   if (outcome && COMPLETED_OUTCOMES.has(outcome)) return "completed";
-  return outcome ? "failed" : "completed";
+  return "failed";
 }
 
 function failureText(result: ForgeRunResult, extra: string | null): string {

@@ -434,11 +434,14 @@ test("an armed bridge runs a read-only audit and returns evidence", async () => 
     allowedRepositories: [repo],
     storeDir: path.join(root, "tasks"),
     runner: async (invocation) => {
+      const taskText = invocation.args.at(-1) ?? "";
       const taskDir = path.join(forgeRoot, "workspace", "tasks", "task-audit");
       await mkdir(path.join(taskDir, "outputs"), { recursive: true });
+      await writeFile(path.join(taskDir, "task.txt"), taskText, "utf8");
       await writeFile(path.join(taskDir, "state.json"), JSON.stringify({
         final_outcome: "investigation_complete",
-        verification_status: "not_run"
+        verification_status: "not_run",
+        task: taskText
       }), "utf8");
       await writeFile(path.join(taskDir, "outputs", "synthesis.md"), "The repository layout is small.\n", "utf8");
       assert.equal(invocation.env.OPENAI_API_KEY, undefined);

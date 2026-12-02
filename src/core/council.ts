@@ -9,6 +9,7 @@ import {
 } from "./schemas.js";
 import { bundleHasThreeSources, compareCritiqueRounds, priorCritiqueNote } from "./critiqueRounds.js";
 import { buildHeuristicJudgeSynthesis, buildResolutionTrace } from "./judge.js";
+import { JudgeSchemaError, describeJudgeFailure, judgeFailureEventPayload } from "./judgeFailure.js";
 import { settleSeatTasks } from "./proposalStage.js";
 import { outputFailurePayload, type OutputTrace } from "../providers/outputRecovery.js";
 import type { CouncilProvider, ProviderMode } from "../providers/types.js";
@@ -215,7 +216,7 @@ export class CouncilService {
               requested: 2,
               ran: false,
               kept: "first",
-              reason: "A second critique waits for Wikipedia, Reddit, and Semantic Scholar in the same bundle."
+              reason: "A second critique waits for Wikipedia, Reddit, and a paper in the same bundle."
             }
           });
         } else {
@@ -274,16 +275,20 @@ export class CouncilService {
           lens: request.lens
         });
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Judge synthesis failed";
+        const failure = error instanceof JudgeSchemaError
+          ? error.failure
+          : describeJudgeFailure({
+            judgeAgentId: judgeProvider.agentId,
+            modelName: judgeProvider.modelName,
+            error
+          });
+        console.error(`Judge synthesis failed for ${failure.judgeAgentId} (${failure.modelName}): ${failure.message}`);
         await this.store.appendEvent(runId, {
           runId,
           type: "synthesis.fallback",
-          payload: {
-            judgeAgentId: judgeProvider.agentId,
-            message
-          }
+          payload: judgeFailureEventPayload(failure)
         });
-        synthesis = buildHeuristicJudgeSynthesis(request.question, proposals, critiques, resolutionTrace, evidence);
+        synthesis = buildHeuristicJudgeSynthesis(request.question, proposals, critiques, resolutionTrace, evidence, { failure });
       }
 
       await this.store.appendEvent(runId, {
@@ -313,7 +318,14 @@ export class CouncilService {
         runId,
         type: "run.completed",
         payload: {
-          confidenceBand: synthesis.confidenceBand
+          confidenceBand: synthesis.confidenceBand,
+          ...(synthesis.confidenceDetail
+            ? {
+              consensus: synthesis.confidenceDetail.consensus,
+              evidence: synthesis.confidenceDetail.evidence,
+              claimScore: synthesis.confidenceDetail.claimScore
+            }
+            : {})
         }
       });
       await this.store.setStatus(runId, "completed");

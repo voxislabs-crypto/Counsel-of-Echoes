@@ -212,3 +212,88 @@ test("research off skips reddit entirely", async () => {
   assert.equal(bundle, undefined);
   assert.equal(calls, 0);
 });
+
+const redditEnv = {
+  REDDIT_CLIENT_ID: "counselclientid",
+  REDDIT_CLIENT_SECRET: "counselclientsecret",
+  REDDIT_USERNAME: "coe_tester",
+  REDDIT_PASSWORD: "correct-horse"
+};
+
+test("reddit search uses a script-app token when credentials are present", async () => {
+  const calls: Array<{ url: string; headers: Record<string, string>; body?: string }> = [];
+  const retrieval = await loadRedditEvidence({
+    query: "Should a local council prefer reliability?",
+    client: {
+      now: () => now,
+      nowMs,
+      env: redditEnv,
+      authCache: {},
+      fetchText: async (url, headers, init) => {
+        calls.push({ url, headers, body: init?.body });
+        if (url.endsWith("/api/v1/access_token")) {
+          return JSON.stringify({ access_token: "token-value", expires_in: 3600 });
+        }
+        if (url.includes("/comments/")) {
+          return JSON.stringify([
+            {},
+            { data: { children: [{ kind: "t1", data: { body: "A top objection.", score: 4, author: "reader" } }] } }
+          ]);
+        }
+        return JSON.stringify({
+          data: {
+            children: [{
+              kind: "t3",
+              data: {
+                title: "A disagreement",
+                selftext: "The post body says the claim is still unsettled.",
+                score: 12,
+                created_utc: Math.floor(nowMs / 1000) - 100,
+                permalink: "/r/changemyview/comments/abc/a-disagreement/",
+                author: "someone"
+              }
+            }]
+          }
+        });
+      }
+    }
+  });
+
+  assert.equal(calls[0]?.url, "https://www.reddit.com/api/v1/access_token");
+  assert.equal(calls[0]?.body, "grant_type=password&username=coe_tester&password=correct-horse");
+  assert.equal(
+    calls[0]?.headers.Authorization,
+    `Basic ${Buffer.from("counselclientid:counselclientsecret").toString("base64")}`
+  );
+  assert.equal(calls[0]?.headers["User-Agent"], "nodejs:counsel-of-echoes:0.1 (by /u/coe_tester)");
+  const search = new URL(calls[1]?.url ?? "");
+  assert.equal(search.hostname, "oauth.reddit.com");
+  assert.equal(search.pathname, "/r/changemyview+AskHistorians+explainlikeimfive/search");
+  assert.equal(calls[1]?.headers.Authorization, "Bearer token-value");
+  const comments = new URL(calls[2]?.url ?? "");
+  assert.equal(comments.hostname, "oauth.reddit.com");
+  assert.equal(comments.pathname, "/r/changemyview/comments/abc/a-disagreement.json");
+  assert.equal(calls.filter((call) => call.url.endsWith("/api/v1/access_token")).length, 1);
+  assert.equal(retrieval.items[0]?.title, "A disagreement");
+  assert.equal(retrieval.items[0]?.excerpt, "A top objection.");
+  assert.equal(retrieval.items[0]?.sourceUrl, "https://www.reddit.com/r/changemyview/comments/abc/a-disagreement/");
+});
+
+test("reddit without credentials does not call the network", async () => {
+  let calls = 0;
+  const fetchText = async () => {
+    calls += 1;
+    return "";
+  };
+  const missing = await loadRedditEvidence({
+    query: "Should a local council prefer reliability?",
+    client: { env: {}, fetchText }
+  });
+  const partial = await loadRedditEvidence({
+    query: "Should a local council prefer reliability?",
+    client: { env: { REDDIT_CLIENT_ID: "counselclientid" }, fetchText }
+  });
+  assert.equal(calls, 0);
+  assert.deepEqual(missing, { items: [], failed: 0 });
+  assert.deepEqual(partial, { items: [], failed: 0 });
+});

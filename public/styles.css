@@ -333,6 +333,14 @@ button:disabled {
   color: var(--text);
 }
 
+.verdict-warning {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--accent);
+  color: var(--text);
+  background: rgba(217, 93, 57, 0.12);
+}
+
 .verdict-meta {
   display: flex;
   flex-wrap: wrap;

@@ -21,7 +21,7 @@ import {
   type RouterPatterns,
   type RouteInput
 } from "./router.js";
-import { ForgeBridgeError, type EngineeringRecord, type EngineeringRequest, type ForgeBridge } from "../forge/bridge.js";
+import { ForgeBridgeError, redact, type EngineeringRecord, type EngineeringRequest, type ForgeBridge } from "../forge/bridge.js";
 import { decideEngineering, type EngineeringDecision } from "../forge/orchestration.js";
 import type {
   ConversationEventType,
@@ -106,6 +106,7 @@ export class ConversationService {
   private readonly routerMode: RouterMode;
   private readonly recentLimit: number;
   private readonly forge: ForgeBridge | null;
+  private readonly activeEngineering = new Set<string>();
 
   constructor(
     private readonly store: ConversationStore,
@@ -507,7 +508,7 @@ export class ConversationService {
     record: ConversationRecord,
     decision: Extract<EngineeringDecision, { action: "invoke" | "needs_objective" }>
   ): Promise<TurnResult> {
-    const refusal = this.engineeringRefusal(decision);
+    const refusal = this.engineeringRefusal(record, decision);
     if (refusal) {
       const assistant = this.appendMessage(record, {
         role: "assistant",
@@ -596,14 +597,38 @@ export class ConversationService {
       taskType: invoke.taskType,
       reason: invoke.reason
     });
-    record = await this.save(record);
-    this.track(this.runEngineering(record.conversationId, taskId, request));
+    this.activeEngineering.add(record.conversationId);
+    try {
+      record = await this.save(record);
+    } catch (error) {
+      this.activeEngineering.delete(record.conversationId);
+      throw error;
+    }
+    const conversationId = record.conversationId;
+    this.track(this.runEngineering(conversationId, taskId, request).finally(() => {
+      this.activeEngineering.delete(conversationId);
+    }));
     return { conversation: record, turn: { status: "completed", messageId: assistant.messageId } };
   }
 
+  private engineeringBusy(record: ConversationRecord): boolean {
+    return this.activeEngineering.has(record.conversationId)
+      || record.engineering.some((item) => item.status === "running");
+  }
+
   private engineeringRefusal(
+    record: ConversationRecord,
     decision: Extract<EngineeringDecision, { action: "invoke" | "needs_objective" }>
   ): { content: string; reason: string; taskType: EngineeringRef["taskType"]; objective: string; error: string } | null {
+    if (decision.action === "invoke" && this.engineeringBusy(record)) {
+      return {
+        content: "Forge is already running for this conversation. Nothing else was started.",
+        reason: "An engineering task is already running.",
+        taskType: decision.taskType,
+        objective: decision.objective,
+        error: "An engineering task is already running."
+      };
+    }
     if (decision.action === "needs_objective") {
       return {
         content: "Name the engineering work Forge should do. Nothing was started.",
@@ -726,7 +751,7 @@ export class ConversationService {
     link.status = status;
     link.completedAt = this.now();
     if (result.forge_task_id) link.forgeTaskId = result.forge_task_id;
-    if (result.failure) link.error = result.failure.slice(0, 500);
+    if (result.failure) link.error = redact(result.failure).slice(0, 500);
     for (const message of record.messages) {
       if (message.engineering?.taskId === taskId) {
         message.engineering = { ...message.engineering, status };
@@ -739,7 +764,7 @@ export class ConversationService {
         result.verification_status ? `Verification ${result.verification_status}.` : "",
         result.evidence_excerpt
       ].filter(Boolean).join("\n")
-      : `Forge did not finish this work. ${result.failure ?? "The task failed."} The conversation is still open.`;
+      : `Forge did not finish this work. ${redact(result.failure ?? "The task failed.")} The conversation is still open.`;
     this.appendMessage(record, {
       role: "assistant",
       kind: "engineering",

@@ -8,7 +8,7 @@ export type DeliberationRunView = {
   runId: string;
   status: RunStatus;
   error?: string;
-  synthesis?: Pick<Synthesis, "finalAnswer" | "confidenceBand" | "disagreements" | "uncertainties" | "resolutionTrace">;
+  synthesis?: Pick<Synthesis, "finalAnswer" | "confidenceBand" | "confidenceDetail" | "disagreements" | "uncertainties" | "resolutionTrace">;
 };
 
 export type DeliberationSignal = {
@@ -83,7 +83,7 @@ export function classifyDeliberation(
     content: [
       "The chamber finished this deliberation.",
       `Verdict: ${run.synthesis.finalAnswer}`,
-      `Confidence: ${run.synthesis.confidenceBand}.`,
+      confidenceCopy(run.synthesis),
       `Disagreements: ${disagreements}`,
       `Uncertainties: ${uncertainties}`,
       formatResolutionTrace(run.synthesis.resolutionTrace),
@@ -112,6 +112,12 @@ function failed(error: string, event: "deliberation.failed"): DeliberationOutcom
     error: detail,
     content: `The chamber run failed: ${detail} The conversation is still open. You can keep talking or ask to run the council again.`
   };
+}
+
+function confidenceCopy(synthesis: NonNullable<DeliberationRunView["synthesis"]>): string {
+  const detail = synthesis.confidenceDetail;
+  if (!detail) return `Confidence: ${synthesis.confidenceBand}.`;
+  return `Confidence: consensus ${detail.consensus}; evidence ${detail.evidence}; claim score ${detail.claimScore}.`;
 }
 
 function formatResolutionTrace(trace: Synthesis["resolutionTrace"] | undefined): string {

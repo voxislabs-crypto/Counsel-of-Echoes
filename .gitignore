@@ -4,5 +4,6 @@ dist/
 data/runs/
 data/evals/
 data/conversations/
+data/reliability/
 npm-debug.log*
 tmp/

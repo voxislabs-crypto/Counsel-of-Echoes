@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { SafeFetchError } from "./safeFetch.js";
 import { buildScholarSearchText, loadScholarEvidence, scholarSourceUrl, type ScholarPaper } from "./scholar.js";
 import { gather, gatherForRun } from "./service.js";
 
@@ -230,4 +231,127 @@ test("research off skips the scholar adapter entirely", async () => {
 
   assert.equal(bundle, undefined);
   assert.equal(calls, 0);
+});
+
+const arxivFeed = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>http://arxiv.org/abs/2401.12345v1</id>
+    <published>2024-01-02T00:00:00Z</published>
+    <title>Surveyed height</title>
+    <summary>The abstract gives a surveyed height.</summary>
+  </entry>
+</feed>`;
+
+test("a refused scholar search falls back to one arXiv request", async () => {
+  const urls: string[] = [];
+  const retrieval = await loadScholarEvidence({
+    query: "What is the official height of Mount Everest?",
+    client: {
+      now: () => now,
+      env: {},
+      arxivPace: { lastAt: 0 },
+      fetchText: async (url) => {
+        urls.push(url);
+        if (url.includes("semanticscholar.org")) {
+          throw new SafeFetchError("Fetch failed with 429", { status: 429 });
+        }
+        return arxivFeed;
+      }
+    }
+  });
+
+  assert.equal(urls.length, 2);
+  assert.match(urls[0] ?? "", /api\.semanticscholar\.org/);
+  const arxiv = new URL(urls[1] ?? "");
+  assert.equal(arxiv.hostname, "export.arxiv.org");
+  assert.equal(arxiv.searchParams.get("search_query"), "all:\"Mount Everest\"");
+  assert.equal(retrieval.items.length, 1);
+  assert.equal(retrieval.items[0]?.sourceKind, "scholar");
+  assert.equal(retrieval.items[0]?.sourceUrl, "https://arxiv.org/abs/2401.12345v1");
+  assert.equal(retrieval.items[0]?.title, "Surveyed height");
+});
+
+test("a scholar API key retries once when Retry-After is short", async () => {
+  const sleeps: number[] = [];
+  let calls = 0;
+  const retrieval = await loadScholarEvidence({
+    query: "Mount Everest height",
+    client: {
+      now: () => now,
+      env: { SEMANTIC_SCHOLAR_API_KEY: "test-key-value" },
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      fetchText: async (url, headers) => {
+        calls += 1;
+        assert.equal(headers["x-api-key"], "test-key-value");
+        assert.equal(url.includes("test-key-value"), false);
+        if (calls === 1) {
+          throw new SafeFetchError("Fetch failed with 429", { status: 429, retryAfterMs: 500 });
+        }
+        return JSON.stringify({
+          data: [{
+            title: "A measured result",
+            abstract: "The abstract states the finding in one paragraph.",
+            citationCount: 3,
+            year: 2024,
+            externalIds: { DOI: "10.1000/example" }
+          }]
+        });
+      }
+    }
+  });
+
+  assert.deepEqual(sleeps, [500]);
+  assert.equal(calls, 2);
+  assert.equal(retrieval.items[0]?.sourceUrl, "https://doi.org/10.1000/example");
+});
+
+test("a long Retry-After does not sleep and the search moves to arXiv", async () => {
+  const sleeps: number[] = [];
+  const hosts: string[] = [];
+  await loadScholarEvidence({
+    query: "Mount Everest height",
+    client: {
+      env: { SEMANTIC_SCHOLAR_API_KEY: "test-key-value" },
+      arxivPace: { lastAt: 0 },
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      fetchText: async (url) => {
+        hosts.push(new URL(url).hostname);
+        if (url.includes("semanticscholar.org")) {
+          throw new SafeFetchError("Fetch failed with 429", { status: 429, retryAfterMs: 30_000 });
+        }
+        return arxivFeed;
+      }
+    }
+  });
+
+  assert.deepEqual(sleeps, []);
+  assert.deepEqual(hosts, ["api.semanticscholar.org", "export.arxiv.org"]);
+});
+
+test("scholar papers that already have an abstract skip arXiv", async () => {
+  let calls = 0;
+  await loadScholarEvidence({
+    query: "Mount Everest height",
+    client: {
+      env: {},
+      fetchText: async () => {
+        calls += 1;
+        return JSON.stringify({
+          data: [{
+            title: "Most cited DOI",
+            abstract: "The abstract states the finding in one paragraph.",
+            citationCount: 4,
+            year: 2021,
+            externalIds: { DOI: "10.1000/kept" }
+          }]
+        });
+      }
+    }
+  });
+  assert.equal(calls, 1);
 });

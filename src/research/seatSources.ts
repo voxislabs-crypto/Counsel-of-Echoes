@@ -17,7 +17,7 @@ export type SeatSourceAdapter = {
   retrieve(query: string, clients?: SourceClients, claim?: string): Promise<EvidenceRetrieval>;
 };
 
-// The Strategist reads Wikipedia, the Analyst reads Semantic Scholar,
+// The Strategist reads Wikipedia, the Analyst reads Semantic Scholar or arXiv,
 // and the Chaos Gremlin reads Reddit. One research-on run shares all three.
 export const strategistSource: SeatSourceAdapter = {
   seat: "gpt",

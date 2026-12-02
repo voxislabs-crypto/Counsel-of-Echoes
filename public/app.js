@@ -262,6 +262,10 @@ function handleEvent(event, options = {}) {
       verdictTitle.textContent = "Synthesizing verdict";
       verdictBody.innerHTML = "<p>The chamber is compressing disagreements into a final answer.</p>";
       break;
+    case "synthesis.fallback":
+      verdictTitle.textContent = "Heuristic fallback";
+      addEventCard("Heuristic fallback", fallbackCopy(event.payload));
+      break;
     case "synthesis.completed":
       renderVerdict(event.payload.synthesis);
       speakAnswer(event.payload.synthesis.finalAnswer);
@@ -270,7 +274,7 @@ function handleEvent(event, options = {}) {
     case "run.completed":
       submitButton.disabled = false;
       submitButton.textContent = "Start Council Run";
-      addEventCard("Run completed", `Confidence band: ${event.payload.confidenceBand}.`);
+      addEventCard("Run completed", confidenceEventCopy(event.payload));
       break;
     case "run.failed":
       submitButton.disabled = false;
@@ -298,15 +302,24 @@ function renderVerdict(synthesis) {
       : `Agreement reached without escalation vote. Winner: ${deliberation.winningDisposition}.`
     : "";
 
-  verdictTitle.textContent = `Confidence: ${synthesis.confidenceBand.toUpperCase()}`;
+  verdictTitle.textContent = confidenceTitle(synthesis);
+  const warning = synthesis.provenance?.source === "heuristic" ? synthesis.provenance.warning : "";
+  const answer = warning && synthesis.finalAnswer.startsWith(warning)
+    ? synthesis.finalAnswer.slice(warning.length).trim()
+    : synthesis.finalAnswer;
   verdictBody.innerHTML = `
-    <p>${synthesis.finalAnswer.replace(/\n/g, "<br>")}</p>
+    <p>${answer.replace(/\n/g, "<br>")}</p>
     ${deliberation ? `<p><strong>Viewpoints</strong></p><p>${viewpointsCopy}</p>` : ""}
     ${deliberation ? `<p><strong>Decision rule</strong></p><p>${voteCopy}</p><p>${deliberation.consensusSummary}</p>` : ""}
     ${decisionRationale ? `<p><strong>Why this decision</strong></p><p>${decisionRationale.summary}</p><p>${decisionRationale.keyFactors.join(" ")}</p>` : ""}
-    <p><strong>Next actions</strong></p>
-    <p>${synthesis.nextActions.join(" ")}</p>
   `;
+  if (warning) {
+    const banner = document.createElement("p");
+    banner.className = "verdict-warning";
+    banner.textContent = warning;
+    verdictBody.prepend(banner);
+  }
+  renderNextActions(synthesis.nextActions);
   verdictMeta.innerHTML = "";
   synthesis.supportingClaims.forEach((claim) => {
     const pill = document.createElement("span");
@@ -314,7 +327,7 @@ function renderVerdict(synthesis) {
     pill.textContent = `${claim.statement} · ${Math.round(claim.confidence * 100)}%`;
     verdictMeta.appendChild(pill);
   });
-  renderResolutionTrace(synthesis.resolutionTrace);
+  renderResolutionTrace(synthesis.resolutionTrace, synthesis.overlaps);
 }
 
 function applySeatEvent(agentId, event) {
@@ -394,7 +407,53 @@ function resetRunState() {
   }
 }
 
-function renderResolutionTrace(trace) {
+function confidenceEventCopy(payload = {}) {
+  if (payload.consensus && payload.evidence && payload.claimScore) {
+    return `Confidence: consensus ${payload.consensus}; evidence ${payload.evidence}; claim score ${payload.claimScore}.`;
+  }
+  return `Confidence band: ${payload.confidenceBand}.`;
+}
+
+function overlapText(note) {
+  const shared = Array.isArray(note.shared) ? note.shared.join(", ") : "";
+  if (note.relation === "entailment") {
+    return `entailment: ${note.leftRef} is covered by ${note.rightRef} (${shared})`;
+  }
+  if (note.relation === "contradiction") {
+    return `contradiction: ${note.leftRef} (${note.leftDisposition}) and ${note.rightRef} (${note.rightDisposition}) on ${shared}`;
+  }
+  return `${note.relation}: ${note.leftRef} (${note.leftDisposition}) and ${note.rightRef} (${note.rightDisposition}) share ${shared}`;
+}
+
+function confidenceTitle(synthesis) {
+  const detail = synthesis.confidenceDetail;
+  if (!detail) return `Confidence: ${synthesis.confidenceBand.toUpperCase()}`;
+  return `Claim score: ${detail.claimScore.toUpperCase()} · Consensus: ${detail.consensus.toUpperCase()} · Evidence: ${detail.evidence.toUpperCase()}`;
+}
+
+function fallbackCopy(payload = {}) {
+  const issues = Array.isArray(payload.issues)
+    ? payload.issues.slice(0, 4).map((issue) => `${issue.path}: expected ${issue.expected || "value"}, received ${issue.received || "n/a"}`)
+    : [];
+  return [payload.message, ...issues].filter(Boolean).join(" ");
+}
+
+function renderNextActions(actions) {
+  const heading = document.createElement("p");
+  const strong = document.createElement("strong");
+  strong.textContent = "Next actions";
+  heading.appendChild(strong);
+  const list = document.createElement("ul");
+  list.className = "resolution-trace";
+  for (const action of actions ?? []) {
+    const line = document.createElement("li");
+    line.textContent = action;
+    list.appendChild(line);
+  }
+  verdictBody.append(heading, list);
+}
+
+function renderResolutionTrace(trace, overlaps) {
   document.querySelector("#resolution-trace")?.remove();
   if (!Array.isArray(trace) || trace.length === 0) return;
   const block = document.createElement("div");
@@ -407,7 +466,31 @@ function renderResolutionTrace(trace) {
   const list = document.createElement("ul");
   for (const item of trace) {
     const line = document.createElement("li");
-    line.textContent = `${item.disposition} (${item.evidenceStatus}): ${item.statement}`;
+    line.textContent = `${item.disposition} (${item.evidenceStatus}) ${item.claimRef}: ${item.statement}`;
+    if (item.rationale) {
+      const why = document.createElement("div");
+      why.textContent = item.rationale;
+      line.appendChild(why);
+    }
+    list.appendChild(line);
+  }
+  block.append(heading, list);
+  verdictBody.appendChild(block);
+  renderOverlaps(overlaps);
+}
+
+function renderOverlaps(overlaps) {
+  if (!Array.isArray(overlaps) || overlaps.length === 0) return;
+  const block = document.createElement("div");
+  block.className = "resolution-trace";
+  const heading = document.createElement("p");
+  const strong = document.createElement("strong");
+  strong.textContent = "Claim overlap";
+  heading.appendChild(strong);
+  const list = document.createElement("ul");
+  for (const note of overlaps) {
+    const line = document.createElement("li");
+    line.textContent = overlapText(note);
     list.appendChild(line);
   }
   block.append(heading, list);

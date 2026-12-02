@@ -91,6 +91,27 @@ export const decisionRationaleSchema = z.object({
   keyFactors: z.array(z.string().min(1)).min(2).max(4)
 });
 
+export const judgeProvenanceSchema = z.object({
+  source: z.enum(["heuristic", "model"]),
+  warning: z.string().min(1).optional()
+});
+
+export const confidenceDetailSchema = z.object({
+  consensus: z.enum(["low", "medium", "high"]),
+  evidence: z.enum(["low", "medium", "high"]),
+  claimScore: z.enum(["low", "medium", "high"]),
+  note: z.string().min(1)
+});
+
+export const claimOverlapSchema = z.object({
+  leftRef: z.string().min(1),
+  rightRef: z.string().min(1),
+  relation: z.enum(["contradiction", "entailment", "near-duplicate", "related"]),
+  leftDisposition: z.enum(["accepted", "monitor", "rejected"]),
+  rightDisposition: z.enum(["accepted", "monitor", "rejected"]),
+  shared: z.array(z.string().min(1)).max(8)
+});
+
 export const synthesisSchema = z.object({
   finalAnswer: z.string().min(1),
   supportingClaims: z.array(supportingClaimSchema).min(1).max(6),
@@ -100,7 +121,10 @@ export const synthesisSchema = z.object({
   nextActions: z.array(z.string().min(1)).min(1).max(5),
   resolutionTrace: z.array(resolutionTraceItemSchema).min(1).max(12),
   deliberation: deliberationSummarySchema,
-  decisionRationale: decisionRationaleSchema
+  decisionRationale: decisionRationaleSchema,
+  provenance: judgeProvenanceSchema.optional(),
+  confidenceDetail: confidenceDetailSchema.optional(),
+  overlaps: z.array(claimOverlapSchema).max(8).optional()
 });
 
 export const runRequestSchema = z.object({

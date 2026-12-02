@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -28,7 +28,7 @@ test("conversation http create, reply, deliberate, and missing id", async () => 
   const conversations = new ConversationStore(path.join(dir, "conversations"));
   await conversations.initialize();
   const service = new ConversationService(conversations, council, createMockConversationCompleter(), runs);
-  service.watchRuns(runs);
+  const stopWatch = service.watchRuns(runs);
   const evals = new EvalService(council, config, new EvalStore(path.join(dir, "evals")));
   const server = http.createServer(createApp({ council, store: runs, config, evals, conversations: service }));
 
@@ -81,11 +81,48 @@ test("conversation http create, reply, deliberate, and missing id", async () => 
     const page = await request(base, "/");
     assert.equal(page.status, 200);
     assert.match(String(page.raw), /id="conversation-view"/);
+
+    // The interpretation is posted from the run.completed event. The run file
+    // is written after that event, so the temp directory has to stay until the
+    // terminal record is on disk.
+    await settleRunFile(dir, runs);
+    await service.whenIdle();
   } finally {
-    server.close();
+    stopWatch();
+    await closeServer(server);
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+async function settleRunFile(dir: string, runs: RunStore): Promise<void> {
+  const run = runs.listRuns()[0];
+  assert.ok(run, "the deliberation run is missing");
+  const target = path.join(dir, "runs", `${run.runId}.json`);
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const status = runs.getRun(run.runId)?.status;
+    if (status === "completed" || status === "failed") {
+      try {
+        const parsed = JSON.parse(await readFile(target, "utf8")) as { status?: string };
+        if (parsed.status === status) return;
+      } catch {
+        // The last persist is still opening the file.
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.fail(`run ${run.runId} did not settle on disk`);
+}
+
+function closeServer(server: http.Server): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.close((error) => {
+      if (error) reject(error);
+      else resolve();
+    });
+    server.closeAllConnections();
+  });
+}
 
 function turnStatus(body: Record<string, unknown>): string {
   const turn = body.turn as { status?: string } | undefined;

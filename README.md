@@ -162,6 +162,12 @@ Benchmark mode:
 - Use `npm run eval:benchmark:report:mock` for a compact table report plus full JSON output.
 - Use `--report-only` with `src/evals/cli.ts` to output only the compact report.
 
+Reliability benchmark v1 is a separate 30-case suite in `src/evals/reliability/`. It compares a single-model baseline, the chamber without research, and the chamber with research. Objective checks and heuristic checks are stored apart. Blind reviews label the answers A, B, and C. The chamber loop is unchanged, and benchmark scores do not alter later runs. `npm run eval:reliability:mock` runs it in mock mode only. A live or Ollama run requires an explicit `--mode`.
+
+After a suite is stored, `npm run eval:reliability:packet` writes `data/reliability/packets/<evalId>.json`. That file has the question and answers A, B, and C. It does not name the configuration. Fill the scores from 0 to 5, then run `npm run eval:reliability:record -- --scores <file>`. The comparison puts human scores on a 0 to 1 scale beside the heuristic labels. Alignment is not a human verification of the heuristic.
+
+A mock packet checks that this path writes and reloads. Mock answers use fixed seat templates, so a reader can tell the single-seat wording from the three-seat wording. That is plumbing validation, not a blind benchmark. Leave the mock packet's human scores null, and do not cite its objective means as a quality result. Blind scoring waits for a live or Ollama suite.
+
 Run it locally:
 
 ```bash

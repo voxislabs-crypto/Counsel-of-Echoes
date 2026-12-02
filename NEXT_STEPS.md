@@ -10,7 +10,7 @@ Heterogeneous evidence, the eval harness, routing audit, and the chamber trace a
 
 Research runs only when the request sets `research: true`. A research-off run skips gathering, and that path has to keep succeeding.
 
-When research is on, proposals run first. `gather()` then runs once. The query is the question plus that seat's own claim statements. A seat with no claims searches the question. Mock mode uses fixtures. Ollama and live call the Strategist Wikipedia adapter, the Chaos Gremlin Reddit adapter, and the Analyst Semantic Scholar adapter, then put the results in one shared bundle in that order. Each adapter returns at most 3 items. The bundle holds at most 9. Each item has an id, title, source URL, and an excerpt of at most 800 characters. `sourceKind` is `wikipedia`, `reddit`, `scholar`, or `fixture`. Unknown evidence ids are stripped. An empty search is recorded and the round continues. `evidenceId` on a finding stays a required string. A null id is filled only from a source the finding or its claim already names.
+When research is on, proposals run first. `gather()` then runs once. The query is the question plus that seat's own claim statements. A seat with no claims searches the question. Mock mode uses fixtures. Ollama and live call the Strategist Wikipedia adapter, the Chaos Gremlin Reddit adapter, and the Analyst paper adapter, then put the results in one shared bundle in that order. Each adapter returns at most 3 items. The bundle holds at most 9. Each item has an id, title, source URL, and an excerpt of at most 800 characters. `sourceKind` is `wikipedia`, `reddit`, `scholar`, or `fixture`. Unknown evidence ids are stripped. An empty search is recorded and the round continues. `evidenceId` on a finding stays a required string. A null id is filled only from a source the finding or its claim already names.
 
 Seats stay gpt → llama3.1:8b (Strategist), claude → mistral:7b (Analyst), grok → qwen2.5:7b (Chaos Gremlin).
 
@@ -49,15 +49,15 @@ Done. Strategist and Analyst queries stay the subject plus that seat's claim. Ex
 
 ### Phase 4 — Multi-round critique
 
-The default stays one round. `critiqueRounds: 2`, or the chamber checkbox, asks for a second pass only when the bundle contains Wikipedia, Reddit, and Semantic Scholar. Round 2 replaces the first critiques only when it adds a cross-source rebuttal. A restatement keeps the first pass. The comparison is a `critique.round` event.
+The default stays one round. `critiqueRounds: 2`, or the chamber checkbox, asks for a second pass only when the bundle contains Wikipedia, Reddit, and a paper. Round 2 replaces the first critiques only when it adds a cross-source rebuttal. A restatement keeps the first pass. The comparison is a `critique.round` event.
 
-On 2026-11-29 a live gather for the height of Mount Everest returned Wikipedia titles and nothing else. Reddit answered 403 and Semantic Scholar answered 429, after a lookup fix in `safeFetch`. The second critique stays gated until one bundle actually holds all three kinds.
+On 2026-11-29 a live gather for the height of Mount Everest returned Wikipedia titles and nothing else. Reddit's public JSON answered 403, and its public feed answered Not Found for this client. Semantic Scholar answered 429 with no `Retry-After`. A later probe of arXiv's export API returned papers. The Analyst now tries Semantic Scholar, then one arXiv search. `SEMANTIC_SCHOLAR_API_KEY` is sent as `x-api-key` when it is set, with one retry only when `Retry-After` is present and at most two seconds. Reddit uses a script-app password grant (`REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USERNAME`, `REDDIT_PASSWORD`, optional `REDDIT_OTP`) and `oauth.reddit.com`. Without those, Reddit returns no items and does not call the blocked public JSON. The second critique stays gated until one bundle actually holds Wikipedia, Reddit, and a paper.
 
 ### Order
 
 1. Wikipedia adapter assigned to the Strategist, with research on. In `src/research/seatSources.ts`. A research-on run fills the shared bundle from that adapter. Analyst and Gremlin still read the same bundle.
 2. Reddit adapter for the Gremlin, with the same check. In `src/research/reddit.ts`, assigned in `src/research/seatSources.ts`. A research-on run appends those items to the shared bundle. The default subreddits are r/changemyview, r/AskHistorians, and r/explainlikeimfive.
-3. Scholar adapter for the Analyst. In `src/research/scholar.ts`, assigned in `src/research/seatSources.ts`. A research-on run appends those items after Wikipedia and Reddit. The client is the public Semantic Scholar graph search. No API key.
+3. Scholar adapter for the Analyst. In `src/research/scholar.ts`, assigned in `src/research/seatSources.ts`. A research-on run appends those items after Wikipedia and Reddit. The client tries the Semantic Scholar graph search, then arXiv's export API. An optional `SEMANTIC_SCHOLAR_API_KEY` raises the Scholar limit. Paper items stay `sourceKind: scholar`. The source URL shows whether the hit is a DOI, a Semantic Scholar page, or an arXiv abstract.
 4. One three-source run, then a decision on the second critique round. The decision is above: the second pass exists and stays off until that bundle shows up.
 
 ## Code review
@@ -71,6 +71,9 @@ Done in the benchmark suite and the eval record.
 1. `domainEvalCases` adds conversation-versus-chamber, contradicted evidence, code-lens scope, and router audit.
 2. Each case stores a blind pair. The texts are Answer A and Answer B. `POST /api/evals/:evalId/reviews` saves scores by position. The stored order is what later says which side was the council.
 3. A new suite records `regression` against the newest earlier suite of the same mode in `data/evals/`. The report prints score deltas and cases whose council score fell or whose winner changed.
+4. Reliability benchmark `reliability-v1` is a separate 30-case suite in `src/evals/reliability/`. It compares a single-model baseline, the chamber without research, and the chamber with research. Objective phrase checks and heuristic checks stay in different fields. Blind labels are A, B, and C. Raw results go to `data/reliability/`. Scores do not change later chamber runs. `npm run eval:reliability:mock` stays on mock unless `--mode live` or `--mode ollama` is passed. The older two-arm harness is unchanged.
+5. A stored suite can be scored by a person without seeing which arm wrote the answer. `npm run eval:reliability:packet` writes the question and answers A, B, and C. `npm run eval:reliability:record -- --scores <file>` stores integers from 0 to 5 and prints how they sit next to the heuristic labels. A null score stays missing. The comparison does not mark the heuristic as human-verified, and it does not change the chamber.
+6. The stored mock suite `23700bcb-f555-4132-968f-d33e45fd779b` and its packet stay unscored. Mock templates make the single-seat answer obvious next to the three-seat answers, so the packet is a plumbing-validation artifact. Its human scores stay null. It is not a benchmark result.
 
 ## Routing
 
@@ -113,6 +116,19 @@ The word council means three different things in these two repos:
 3. The Voxis CRC and MCC, which review Voxis behavior and memory on their own clocks.
 
 Any later change on this side waits for an explicit request. Voxis shadow mode stays in that repo. Counsel of Echoes does not integrate it.
+
+## Fallback path
+
+The vote tally stays. A majority label is still the winning seat ballot. The work below hardens what happens when the model judge does not return a valid verdict, and what the heuristic is allowed to imply.
+
+1. P0. A model-judge schema failure keeps the judge id, model name, reason (`schema`, `invalid-json`, or `request`), the issue paths with expected and received types, and a bounded copy of the raw body on `synthesis.fallback`. The raw body is no longer discarded.
+2. P1. Heuristic verdicts are labeled heuristic. A schema fallback names the failed paths in that label. Each ballot is that seat's highest-scoring claim, and the chamber disposition is not worded as a shared answer or as evidence.
+3. P1. A critique counts against a claim when a concern addresses that claim. A listed id that no concern addresses does not count. A concern that addresses an unlisted claim does.
+4. P1. Next actions name adjudicated claims and their evidence status. Critique recommendation text is not copied into the action list.
+5. P2. Overlap notes record contradiction, entailment, near-duplicate, and related claims. Entailment means the narrower claim's content stems sit inside the broader one, and that narrower claim is `leftRef`. A contradiction is an accepted/rejected split, or opposite negation on two specific stems. Those notes are written into the trace rationale and one compare action. They do not change scores or ballots.
+6. P2. Confidence is spoken as three signals: consensus, evidence, and claim score. The stored `confidenceBand` remains the claim-score signal so older readers still have one field. A research-off run can show high consensus beside low evidence.
+
+The tally functions are unchanged.
 
 ## Operational Notes
 
