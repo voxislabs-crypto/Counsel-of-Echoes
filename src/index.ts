@@ -11,13 +11,19 @@ import { ConversationStore } from "./conversation/store.js";
 import { ConversationService } from "./conversation/service.js";
 import { createConversationCompleter } from "./providers/conversationComplete.js";
 import { forgeBridgeFromEnv } from "./forge/bridge.js";
+import { ProviderRegistry } from "./providers/registry.js";
+import { SeatBindingStore } from "./providers/seatBindings.js";
 
 async function main() {
   const config = readRuntimeConfig();
   const store = new RunStore();
   await store.initialize();
 
-  const council = new CouncilService(store, config);
+  const providerRegistry = new ProviderRegistry();
+  await providerRegistry.initialize();
+  const seatBindings = new SeatBindingStore();
+  await seatBindings.initialize();
+  const council = new CouncilService(store, config, undefined, providerRegistry, seatBindings);
   const evalStore = new EvalStore();
   await evalStore.initialize();
   const evals = new EvalService(council, config, evalStore);
@@ -40,12 +46,12 @@ async function main() {
     { forge }
   );
   conversations.watchRuns(store);
-  const app = createApp({ council, store, config, evals, conversations });
+  const app = createApp({ council, store, config, evals, conversations, providerRegistry, seatBindings });
   const server = http.createServer(app);
 
   attachCouncilWebSocket(server, store);
 
-  server.listen(config.port, () => {
+  server.listen(config.port, "127.0.0.1", () => {
     console.log(`Council of Echoes listening on http://localhost:${config.port}`);
   });
 }

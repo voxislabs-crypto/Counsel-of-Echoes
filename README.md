@@ -37,6 +37,14 @@ Then open `http://localhost:3000`.
 
 The default mode is `mock`, so the app runs without API keys.
 
+## Provider APIs and LLM Seats
+
+Open **Settings → Provider APIs** to configure OpenAI, Anthropic, xAI, and an Ollama endpoint, test connectivity, and discover models. **Settings → LLM Seats** assigns a provider and model independently to the existing Strategist, Analyst, and Ara seats. A normal chamber run uses these saved assignments; selecting Mock or Ollama in the chamber remains an explicit legacy-mode override. Run records include a credential-free snapshot of the provider and model used by each seat.
+
+Provider credentials are encrypted with AES-256-GCM in `data/providers/registry.json`; seat assignments are stored separately in `data/settings/seat-bindings.json`. Before saving API keys, set `COE_CREDENTIAL_ENCRYPTION_KEY` to at least 32 bytes of random material and keep it outside the repository. For example, generate a value with `openssl rand -base64 32` and put it in your server environment. Losing this value makes saved credentials unreadable. The app binds to `127.0.0.1` for the local-only credential-management MVP. Do not expose it through a network proxy without adding an authentication layer.
+
+Environment-based provider keys remain supported and are never returned by the settings API. Testing a new key does not save it; use Save after a successful connection test.
+
 ## Live Providers
 
 Set `COE_PROVIDER_MODE=live` and add whichever keys you have:

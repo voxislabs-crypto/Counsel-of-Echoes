@@ -6,6 +6,8 @@ const state = {
   socket: null,
   agents: new Map(),
   config: null,
+  providers: [],
+  seats: [],
   seenEvents: new Set(),
   events: [],
   replaying: false
@@ -13,8 +15,18 @@ const state = {
 
 const chamberView = document.querySelector("#chamber-view");
 const conversationView = document.querySelector("#conversation-view");
+const settingsView = document.querySelector("#settings-view");
 const showChamber = document.querySelector("#show-chamber");
 const showConversation = document.querySelector("#show-conversation");
+const showSettings = document.querySelector("#show-settings");
+const providerSettingsButton = document.querySelector("#show-provider-settings");
+const seatSettingsButton = document.querySelector("#show-seat-settings");
+const providerSettings = document.querySelector("#provider-settings");
+const seatSettings = document.querySelector("#seat-settings");
+const providerCards = document.querySelector("#provider-cards");
+const seatCards = document.querySelector("#seat-cards");
+const saveSeatSettings = document.querySelector("#save-seat-settings");
+const seatSettingsStatus = document.querySelector("#seat-settings-status");
 const conversationUi = mountConversation({
   openRun: (runId) => {
     void openRun(runId);
@@ -49,25 +61,49 @@ initialize().catch((error) => {
 async function initialize() {
   const configResponse = await fetch("/api/config");
   state.config = await configResponse.json();
-  modeSelect.value = state.config.providerMode;
+  const encryptionNote = document.querySelector("#credential-setup-note");
+  if (!state.config.credentialEncryptionConfigured && encryptionNote) {
+    encryptionNote.textContent = "Before saving API keys, set COE_CREDENTIAL_ENCRYPTION_KEY to at least 32 bytes of random material and restart the server.";
+    encryptionNote.classList.remove("hidden");
+  }
+  modeSelect.value = "";
   conversationUi.setProviderMode(state.config.providerMode);
   syncModeUI();
   renderAgentCards(visibleAgents());
+  await loadSettings();
   connectSocket();
   showView(window.location.hash === "#conversation" ? "conversation" : "chamber");
 }
 
 showChamber?.addEventListener("click", () => showView("chamber"));
 showConversation?.addEventListener("click", () => showView("conversation"));
+showSettings?.addEventListener("click", () => {
+  showView("settings");
+  void loadSettings();
+});
+providerSettingsButton?.addEventListener("click", () => showSettingsPage("providers"));
+seatSettingsButton?.addEventListener("click", () => showSettingsPage("seats"));
 
 function showView(name) {
   const conversation = name === "conversation";
+  const settings = name === "settings";
   chamberView?.classList.toggle("hidden", conversation);
-  if (chamberView) chamberView.hidden = conversation;
+  if (chamberView) chamberView.hidden = conversation || settings;
   conversationView?.classList.toggle("hidden", !conversation);
-  if (conversationView) conversationView.hidden = !conversation;
-  showChamber?.classList.toggle("active", !conversation);
+  if (conversationView) conversationView.hidden = !conversation || settings;
+  settingsView?.classList.toggle("hidden", !settings);
+  if (settingsView) settingsView.hidden = !settings;
+  showChamber?.classList.toggle("active", !conversation && !settings);
   showConversation?.classList.toggle("active", conversation);
+  showSettings?.classList.toggle("active", settings);
+}
+
+function showSettingsPage(page) {
+  const seats = page === "seats";
+  providerSettings?.classList.toggle("hidden", seats);
+  seatSettings?.classList.toggle("hidden", !seats);
+  providerSettingsButton?.classList.toggle("active", !seats);
+  seatSettingsButton?.classList.toggle("active", seats);
 }
 
 modeSelect.addEventListener("change", () => {
@@ -93,7 +129,9 @@ function visibleAgents() {
 
 function syncModeUI() {
   ollamaNote.classList.toggle("hidden", modeSelect.value !== "ollama");
-  runtimeMode.textContent = `${modeSelect.value.toUpperCase()} mode`;
+  runtimeMode.textContent = modeSelect.value
+    ? `${modeSelect.value.toUpperCase()} mode`
+    : "Saved seat assignments";
 }
 
 runForm.addEventListener("submit", async (event) => {
@@ -101,7 +139,7 @@ runForm.addEventListener("submit", async (event) => {
   const formData = new FormData(runForm);
   const question = String(formData.get("question") ?? "").trim();
   const context = String(formData.get("context") ?? "").trim();
-  const mode = String(formData.get("mode") ?? "mock");
+  const mode = String(formData.get("mode") ?? "");
   const lens = lensCode.checked ? "code" : "general";
   const research = Boolean(researchOn?.checked);
   const critiqueRounds = secondCritique?.checked ? 2 : 1;
@@ -120,7 +158,7 @@ runForm.addEventListener("submit", async (event) => {
     headers: {
       "Content-Type": "application/json"
     },
-    body: JSON.stringify({ question, context, mode, lens, research, critiqueRounds })
+    body: JSON.stringify({ question, context, ...(mode ? { mode } : {}), lens, research, critiqueRounds })
   });
 
   const body = await response.json();
@@ -562,3 +600,246 @@ async function saveBlindScores(evalId, caseId, data) {
   }
   addEventCard("Review saved", "Blind scores were stored by position.");
 }
+
+async function loadSettings() {
+  const [providerResponse, seatsResponse] = await Promise.all([
+    fetch("/api/providers"),
+    fetch("/api/seats")
+  ]);
+  if (!providerResponse.ok || !seatsResponse.ok) {
+    if (providerCards) providerCards.textContent = "Settings could not be loaded.";
+    return;
+  }
+  const providerBody = await providerResponse.json();
+  const seatBody = await seatsResponse.json();
+  state.providers = providerBody.providers ?? [];
+  state.seats = seatBody.seats ?? [];
+  renderProviderCards();
+  renderSeatCards();
+}
+
+function renderProviderCards() {
+  providerCards?.replaceChildren();
+  const names = { openai: "OpenAI", anthropic: "Anthropic", xai: "xAI", ollama: "Ollama" };
+  for (const provider of state.providers) {
+    const card = document.createElement("article");
+    card.className = "provider-card";
+    const title = document.createElement("h3");
+    title.textContent = names[provider.providerId] ?? provider.providerId;
+    const status = document.createElement("p");
+    status.className = "status-line";
+    status.textContent = providerStatusText(provider);
+    const enabledLabel = document.createElement("label");
+    enabledLabel.className = "check-row";
+    const enabled = document.createElement("input");
+    enabled.type = "checkbox";
+    enabled.checked = provider.enabled;
+    enabledLabel.append(enabled, document.createTextNode("Enabled"));
+    card.append(title, status, enabledLabel);
+
+    let endpoint;
+    if (provider.providerId === "ollama") {
+      endpoint = document.createElement("input");
+      endpoint.type = "url";
+      endpoint.value = provider.endpoint;
+      endpoint.setAttribute("aria-label", "Ollama endpoint");
+      endpoint.placeholder = "http://localhost:11434";
+      const endpointLabel = document.createElement("label");
+      endpointLabel.textContent = "Local endpoint";
+      endpointLabel.append(endpoint);
+      card.append(endpointLabel);
+    }
+
+    let apiKey;
+    if (provider.providerId !== "ollama") {
+      apiKey = document.createElement("input");
+      apiKey.type = "password";
+      apiKey.autocomplete = "new-password";
+      apiKey.placeholder = provider.hasCredential ? "Saved key is hidden; leave blank to keep it" : "Enter API key";
+      apiKey.setAttribute("aria-label", `${names[provider.providerId]} API key`);
+      const keyLabel = document.createElement("label");
+      keyLabel.textContent = "API key";
+      keyLabel.append(apiKey);
+      card.append(keyLabel);
+    }
+
+    const modelsTitle = document.createElement("strong");
+    modelsTitle.textContent = "Available models";
+    const models = document.createElement("p");
+    models.className = "model-list";
+    models.textContent = provider.models?.length
+      ? provider.models.join(", ")
+      : "No model catalog yet. Test the connection to discover models.";
+    const controls = document.createElement("div");
+    controls.className = "provider-controls";
+    const testButton = document.createElement("button");
+    testButton.type = "button";
+    testButton.className = "ghost-button";
+    testButton.textContent = "Test connection";
+    const saveButton = document.createElement("button");
+    saveButton.type = "button";
+    saveButton.textContent = "Save";
+    const result = document.createElement("p");
+    result.className = "status-line";
+    result.setAttribute("role", "status");
+    controls.append(testButton, saveButton);
+    card.append(modelsTitle, models, controls, result);
+    providerCards?.append(card);
+
+    const providerEndpoint = () => endpoint?.value.trim() || provider.endpoint;
+    testButton.addEventListener("click", async () => {
+      testButton.disabled = true;
+      result.textContent = "Testing connection...";
+      try {
+        const response = await fetch(`/api/providers/${provider.providerId}/test`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...(apiKey?.value ? { apiKey: apiKey.value } : {}),
+            ...(endpoint ? { endpoint: providerEndpoint() } : {})
+          })
+        });
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.message ?? "Connection test failed.");
+        provider.models = body.models;
+        provider.connectionStatus = "connected";
+        models.textContent = body.models.join(", ");
+        status.textContent = providerStatusText(provider);
+        result.textContent = `Connected. Discovered ${body.models.length} model${body.models.length === 1 ? "" : "s"}.`;
+      } catch (error) {
+        provider.connectionStatus = "failed";
+        status.textContent = providerStatusText(provider);
+        result.textContent = error instanceof Error ? error.message : "Connection test failed.";
+      } finally {
+        testButton.disabled = false;
+      }
+    });
+    saveButton.addEventListener("click", async () => {
+      saveButton.disabled = true;
+      result.textContent = "Saving...";
+      try {
+        const response = await fetch(`/api/providers/${provider.providerId}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...(apiKey?.value ? { apiKey: apiKey.value } : {}),
+            ...(endpoint ? { endpoint: providerEndpoint() } : {}),
+            enabled: enabled.checked
+          })
+        });
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.message ?? "Provider settings could not be saved.");
+        if (apiKey) apiKey.value = "";
+        result.textContent = "Provider settings saved.";
+        await loadSettings();
+      } catch (error) {
+        result.textContent = error instanceof Error ? error.message : "Provider settings could not be saved.";
+      } finally {
+        saveButton.disabled = false;
+      }
+    });
+  }
+}
+
+function renderSeatCards() {
+  seatCards?.replaceChildren();
+  for (const seat of state.seats) {
+    const card = document.createElement("article");
+    card.className = "seat-setting-card";
+    const heading = document.createElement("h3");
+    heading.textContent = agentLabel(seat.seatId);
+    const role = document.createElement("p");
+    role.className = "status-line";
+    role.textContent = seat.role;
+    const competency = document.createElement("p");
+    competency.className = "capability-note";
+    competency.textContent = `Capability focus: ${(seat.competency ?? []).join(", ")}. Choose using the provider's declared model information; performance is not ranked.`;
+    const providerLabel = document.createElement("label");
+    providerLabel.textContent = "Provider";
+    const providerSelect = document.createElement("select");
+    providerSelect.dataset.seat = seat.seatId;
+    const readyProviders = state.providers.filter((provider) => provider.configured && provider.enabled);
+    addOption(providerSelect, "", readyProviders.length ? "Choose a configured provider" : "Configure a provider first");
+    for (const provider of readyProviders) {
+      addOption(providerSelect, provider.providerId, provider.providerId === "xai" ? "xAI" : provider.providerId[0].toUpperCase() + provider.providerId.slice(1));
+    }
+    const modelLabel = document.createElement("label");
+    modelLabel.textContent = "Model";
+    const modelSelect = document.createElement("select");
+    modelSelect.dataset.seatModel = seat.seatId;
+    const recommendation = document.createElement("p");
+    recommendation.className = "recommendation-note";
+    providerLabel.append(providerSelect);
+    modelLabel.append(modelSelect);
+    card.append(heading, role, providerLabel, modelLabel, competency, recommendation);
+
+    const binding = seat.modelBinding;
+    if (binding && readyProviders.some((provider) => provider.providerId === binding.providerId)) {
+      providerSelect.value = binding.providerId;
+    }
+    const updateModels = () => {
+      const selected = state.providers.find((provider) => provider.providerId === providerSelect.value);
+      modelSelect.replaceChildren();
+      addOption(modelSelect, "", selected?.models?.length ? "Choose a model" : "Test connection to discover models");
+      for (const model of selected?.models ?? []) addOption(modelSelect, model, model);
+      const current = binding?.providerId === providerSelect.value ? binding.modelId : "";
+      if (current && (selected?.models ?? []).includes(current)) modelSelect.value = current;
+      const suggested = selected?.models?.[0];
+      recommendation.textContent = suggested
+        ? `Suggested starting point: ${suggested}. This is a catalog-based suggestion, not a proven performance ranking; override freely.`
+        : "Recommendation appears after this provider's model catalog is discovered.";
+    };
+    providerSelect.addEventListener("change", updateModels);
+    updateModels();
+    seatCards?.append(card);
+  }
+}
+
+function addOption(select, value, text) {
+  const option = document.createElement("option");
+  option.value = value;
+  option.textContent = text;
+  select.append(option);
+}
+
+function agentLabel(seatId) {
+  return ({ gpt: "The Strategist · GPT", claude: "The Analyst · Claude", grok: "The Chaos Gremlin · Ara" })[seatId] ?? seatId;
+}
+
+function providerStatusText(provider) {
+  const configured = provider.configured
+    ? provider.providerId === "ollama" ? "Endpoint configured" : `Configured via ${provider.credentialSource}`
+    : "Not configured";
+  const connection = ({ untested: "Not tested", connected: "Connected", failed: "Connection failed" })[provider.connectionStatus] ?? "Not tested";
+  return `${configured} · ${connection}`;
+}
+
+saveSeatSettings?.addEventListener("click", async () => {
+  const bindings = [...document.querySelectorAll("[data-seat]")].map((providerSelect) => {
+    const seatId = providerSelect.dataset.seat;
+    const modelSelect = document.querySelector(`[data-seat-model="${seatId}"]`);
+    return {
+      seatId,
+      providerId: providerSelect.value,
+      modelId: modelSelect?.value ?? ""
+    };
+  });
+  saveSeatSettings.disabled = true;
+  seatSettingsStatus.textContent = "Saving seat assignments...";
+  try {
+    const response = await fetch("/api/seats", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bindings })
+    });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.message ?? "Seat assignments could not be saved.");
+    state.seats = body.seats;
+    renderSeatCards();
+    seatSettingsStatus.textContent = "Seat assignments saved. New Council runs will use these models.";
+  } catch (error) {
+    seatSettingsStatus.textContent = error instanceof Error ? error.message : "Seat assignments could not be saved.";
+  } finally {
+    saveSeatSettings.disabled = false;
+  }
+});

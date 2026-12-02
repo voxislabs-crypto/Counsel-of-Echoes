@@ -31,12 +31,16 @@ export class RunStore {
     await mkdir(this.baseDir, { recursive: true });
   }
 
-  createRun(request: RunRequest): RunRecord {
+  createRun(
+    request: RunRequest,
+    configurationSnapshot?: RunRecord["configurationSnapshot"]
+  ): RunRecord {
     const runId = randomUUID();
     const now = new Date().toISOString();
     const record: RunRecord = {
       runId,
       request,
+      ...(configurationSnapshot ? { configurationSnapshot } : {}),
       status: "pending",
       createdAt: now,
       updatedAt: now,

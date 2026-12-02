@@ -11,6 +11,8 @@ import { EvalService } from "../evals/service.js";
 import { EvalStore } from "../evals/store.js";
 import { createMockConversationCompleter } from "../providers/conversationComplete.js";
 import { readRuntimeConfig } from "../providers/index.js";
+import { ProviderRegistry } from "../providers/registry.js";
+import { SeatBindingStore } from "../providers/seatBindings.js";
 import { RunStore } from "../store/runStore.js";
 import { createApp } from "./app.js";
 
@@ -30,13 +32,45 @@ test("conversation http create, reply, deliberate, and missing id", async () => 
   const service = new ConversationService(conversations, council, createMockConversationCompleter(), runs);
   service.watchRuns(runs);
   const evals = new EvalService(council, config, new EvalStore(path.join(dir, "evals")));
-  const server = http.createServer(createApp({ council, store: runs, config, evals, conversations: service }));
+  const providerRegistry = new ProviderRegistry(path.join(dir, "providers"), "test-encryption-key-material-32-bytes-minimum");
+  await providerRegistry.initialize();
+  await providerRegistry.save("openai", { apiKey: "sk-http-test-secret" });
+  await providerRegistry.updateModels("openai", ["test-model"]);
+  const seatBindings = new SeatBindingStore(path.join(dir, "settings"));
+  await seatBindings.initialize();
+  const server = http.createServer(createApp({
+    council,
+    store: runs,
+    config,
+    evals,
+    conversations: service,
+    providerRegistry,
+    seatBindings
+  }));
 
   try {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("missing port");
     const base = `http://127.0.0.1:${address.port}`;
+
+    const listedProviders = await request(base, "/api/providers");
+    assert.equal(listedProviders.status, 200);
+    assert.equal(listedProviders.raw.includes("sk-http-test-secret"), false);
+    assert.equal(listedProviders.raw.includes("test-model"), true);
+
+    const savedSeats = await request(base, "/api/seats", {
+      method: "PUT",
+      body: {
+        bindings: ["gpt", "claude", "grok"].map((seatId) => ({
+          seatId,
+          providerId: "openai",
+          modelId: "test-model"
+        }))
+      }
+    });
+    assert.equal(savedSeats.status, 200);
+    assert.equal(seatBindings.getBindings().length, 3);
 
     const created = await request(base, "/api/conversations", { method: "POST", body: {} });
     assert.equal(created.status, 201);

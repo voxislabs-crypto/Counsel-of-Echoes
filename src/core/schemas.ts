@@ -168,6 +168,11 @@ export type RunStatus = z.infer<typeof runStatusSchema>;
 export type RunRecord = {
   runId: string;
   request: RunRequest;
+  configurationSnapshot?: Array<{
+    seatId: AgentId;
+    providerId: string;
+    modelId: string;
+  }>;
   status: RunStatus;
   createdAt: string;
   updatedAt: string;

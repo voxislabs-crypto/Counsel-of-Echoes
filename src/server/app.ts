@@ -5,6 +5,8 @@ import { CouncilService } from "../core/council.js";
 import type { RuntimeConfig } from "../providers/index.js";
 import type { ProviderMode } from "../providers/types.js";
 import { agentProfiles } from "../core/agents.js";
+import { discoverProviderModels, providerIds, type ProviderId, type ProviderRegistry } from "../providers/registry.js";
+import { councilSeatIds, type SeatBindingStore } from "../providers/seatBindings.js";
 import { EvalService } from "../evals/service.js";
 import {
   ConversationNotFound,
@@ -18,9 +20,11 @@ type AppDependencies = {
   config: RuntimeConfig;
   evals: EvalService;
   conversations: ConversationService;
+  providerRegistry?: ProviderRegistry;
+  seatBindings?: SeatBindingStore;
 };
 
-export function createApp({ council, store, config, evals, conversations }: AppDependencies) {
+export function createApp({ council, store, config, evals, conversations, providerRegistry, seatBindings }: AppDependencies) {
   const app = express();
   const publicDir = path.resolve(process.cwd(), "public");
 
@@ -33,8 +37,117 @@ export function createApp({ council, store, config, evals, conversations }: AppD
       includeVoxis: config.includeVoxis,
       availableModes: ["mock", "live", "ollama"],
       ollamaUrl: config.ollamaUrl,
+      credentialEncryptionConfigured: providerRegistry?.encryptionConfigured ?? false,
       agents: Object.values(agentProfiles)
     });
+  });
+
+  app.get("/api/providers", (_request, response) => {
+    if (!providerRegistry) {
+      response.status(503).json({ message: "Provider settings are unavailable." });
+      return;
+    }
+    response.json({ providers: providerRegistry.list(config) });
+  });
+
+  app.post("/api/providers/:providerId", async (request, response) => {
+    const providerId = readProviderId(request.params.providerId);
+    if (!providerRegistry || !providerId) {
+      response.status(providerId ? 503 : 400).json({ message: providerId ? "Provider settings are unavailable." : "Unknown provider." });
+      return;
+    }
+    const apiKey = typeof request.body?.apiKey === "string" ? request.body.apiKey : undefined;
+    const endpoint = typeof request.body?.endpoint === "string" ? request.body.endpoint : undefined;
+    const enabled = typeof request.body?.enabled === "boolean" ? request.body.enabled : undefined;
+    if (providerId !== "ollama" && apiKey !== undefined && apiKey.length > 2000) {
+      response.status(400).json({ message: "API key is too long." });
+      return;
+    }
+    if (providerId === "ollama" && !endpoint && !providerRegistry.get(providerId, config).endpoint) {
+      response.status(400).json({ message: "An Ollama endpoint is required." });
+      return;
+    }
+    try {
+      await providerRegistry.save(providerId, {
+        ...(apiKey !== undefined ? { apiKey } : {}),
+        ...(endpoint !== undefined ? { endpoint } : {}),
+        ...(enabled !== undefined ? { enabled } : {})
+      });
+      response.json({ provider: providerRegistry.list(config).find((item) => item.providerId === providerId) });
+    } catch (error) {
+      response.status(400).json({ message: errorMessage(error, "Provider settings could not be saved.") });
+    }
+  });
+
+  app.post("/api/providers/:providerId/test", async (request, response) => {
+    const providerId = readProviderId(request.params.providerId);
+    if (!providerRegistry || !providerId) {
+      response.status(providerId ? 503 : 400).json({ message: providerId ? "Provider settings are unavailable." : "Unknown provider." });
+      return;
+    }
+    try {
+      const current = providerRegistry.get(providerId, config);
+      const endpoint = typeof request.body?.endpoint === "string" ? request.body.endpoint : current.endpoint;
+      const apiKey = typeof request.body?.apiKey === "string" && request.body.apiKey.trim()
+        ? request.body.apiKey.trim()
+        : current.apiKey;
+      if (providerId !== "ollama" && !apiKey) {
+        response.status(400).json({ message: "Enter an API key before testing this provider." });
+        return;
+      }
+      const models = await discoverProviderModels(providerId, endpoint, apiKey);
+      if (models.length === 0) {
+        await providerRegistry.recordConnectionTest(providerId, false);
+        response.status(502).json({ message: "The connection succeeded, but no models were returned." });
+        return;
+      }
+      await providerRegistry.updateModels(providerId, models);
+      response.json({ connected: true, models });
+    } catch (error) {
+      try {
+        await providerRegistry.recordConnectionTest(providerId, false);
+      } catch {
+        response.status(500).json({ message: "The test result could not be saved." });
+        return;
+      }
+      response.status(400).json({ message: errorMessage(error, "Provider connection test failed.") });
+    }
+  });
+
+  app.get("/api/seats", (_request, response) => {
+    if (!seatBindings) {
+      response.status(503).json({ message: "Seat settings are unavailable." });
+      return;
+    }
+    response.json({ seats: seatBindings.list() });
+  });
+
+  app.put("/api/seats", async (request, response) => {
+    if (!providerRegistry || !seatBindings) {
+      response.status(503).json({ message: "Seat settings are unavailable." });
+      return;
+    }
+    if (!Array.isArray(request.body?.bindings) || request.body.bindings.length !== councilSeatIds.length) {
+      response.status(400).json({ message: "Assign a provider and model to each of the three Council seats." });
+      return;
+    }
+    try {
+      const availableProviders = new Map(providerRegistry.list(config).map((provider) => [provider.providerId, provider]));
+      const bindings = request.body.bindings as Array<Record<string, unknown>>;
+      for (const binding of bindings) {
+        const provider = availableProviders.get(binding.providerId as ProviderId);
+        if (!provider?.configured || !provider.enabled) {
+          throw new Error(`${String(binding.providerId)} is not configured and enabled.`);
+        }
+        if (typeof binding.modelId !== "string" || !provider.models.includes(binding.modelId)) {
+          throw new Error(`The selected model is not available for ${String(binding.providerId)}.`);
+        }
+      }
+      await seatBindings.save(bindings as Parameters<SeatBindingStore["save"]>[0]);
+      response.json({ seats: seatBindings.list() });
+    } catch (error) {
+      response.status(400).json({ message: errorMessage(error, "Seat assignments could not be saved.") });
+    }
   });
 
   app.get("/api/runs", (_request, response) => {
@@ -216,4 +329,8 @@ function readMode(value: unknown): ProviderMode | undefined {
   }
 
   return undefined;
+}
+
+function readProviderId(value: string): ProviderId | undefined {
+  return providerIds.find((providerId) => providerId === value);
 }

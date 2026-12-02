@@ -12,7 +12,9 @@ import { buildHeuristicJudgeSynthesis, buildResolutionTrace } from "./judge.js";
 import { settleSeatTasks } from "./proposalStage.js";
 import { outputFailurePayload, type OutputTrace } from "../providers/outputRecovery.js";
 import type { CouncilProvider, ProviderMode } from "../providers/types.js";
-import { createProviders, type RuntimeConfig } from "../providers/index.js";
+import { createBoundProviders, createProviders, providerModeFor, type RuntimeConfig } from "../providers/index.js";
+import type { ProviderRegistry } from "../providers/registry.js";
+import type { SeatBindingStore } from "../providers/seatBindings.js";
 import { RunStore } from "../store/runStore.js";
 import { gatherForRun, researchRequested, stripUnknownEvidenceIds, stripUnknownFindings, type SeatClaimText } from "../research/service.js";
 import { seatClaimText } from "../research/searchText.js";
@@ -36,16 +38,19 @@ export class CouncilService {
   constructor(
     private readonly store: RunStore,
     private readonly config: RuntimeConfig,
-    voxis: VoxisContextClient = createVoxisContextClient(config)
+    voxis: VoxisContextClient = createVoxisContextClient(config),
+    private readonly providerRegistry?: ProviderRegistry,
+    private readonly seatBindings?: SeatBindingStore
   ) {
     this.voxis = voxis;
   }
 
   async startRun(input: unknown): Promise<{ runId: string; mode: ProviderMode; agents: AgentId[] }> {
     const request = runRequestSchema.parse(input);
-    const providers = createProviders(this.config, request.mode);
-    const mode = resolveRunMode(providers);
-    const record = this.store.createRun({ ...request, mode });
+    const providers = this.createRunProviders(request.mode);
+    const mode = providerModeFor(providers);
+    const snapshot = configurationSnapshot(providers);
+    const record = this.store.createRun({ ...request, mode }, snapshot);
 
     await this.store.appendEvent(record.runId, {
       runId: record.runId,
@@ -53,7 +58,8 @@ export class CouncilService {
       payload: {
         question: request.question,
         context: request.context,
-        requestedMode: request.mode ?? this.config.providerMode
+        requestedMode: request.mode ?? this.config.providerMode,
+        configurationSnapshot: snapshot
       }
     });
 
@@ -68,9 +74,10 @@ export class CouncilService {
 
   async runAndWait(input: unknown): Promise<RunRecord> {
     const request = runRequestSchema.parse(input);
-    const providers = createProviders(this.config, request.mode);
-    const mode = resolveRunMode(providers);
-    const record = this.store.createRun({ ...request, mode });
+    const providers = this.createRunProviders(request.mode);
+    const mode = providerModeFor(providers);
+    const snapshot = configurationSnapshot(providers);
+    const record = this.store.createRun({ ...request, mode }, snapshot);
 
     await this.store.appendEvent(record.runId, {
       runId: record.runId,
@@ -78,7 +85,8 @@ export class CouncilService {
       payload: {
         question: request.question,
         context: request.context,
-        requestedMode: request.mode ?? this.config.providerMode
+        requestedMode: request.mode ?? this.config.providerMode,
+        configurationSnapshot: snapshot
       }
     });
 
@@ -330,6 +338,14 @@ export class CouncilService {
     }
   }
 
+  private createRunProviders(modeOverride?: ProviderMode): CouncilProvider[] {
+    const bindings = this.seatBindings?.getBindings() ?? [];
+    if (modeOverride === undefined && bindings.length > 0 && this.providerRegistry) {
+      return createBoundProviders(this.config, this.providerRegistry, bindings);
+    }
+    return createProviders(this.config, modeOverride);
+  }
+
   private async gatherEvidence(
     runId: string,
     request: RunRequest,
@@ -498,12 +514,12 @@ function claimTextBySeat(proposals: Proposal[]): SeatClaimText {
   return claims;
 }
 
-function resolveRunMode(providers: CouncilProvider[]): ProviderMode {
-  if (providers.every((provider) => provider.mode === "ollama")) {
-    return "ollama";
-  }
-
-  return providers.every((provider) => provider.mode === "mock") ? "mock" : "live";
+function configurationSnapshot(providers: CouncilProvider[]) {
+  return providers.map((provider) => ({
+    seatId: provider.agentId,
+    providerId: provider.providerName,
+    modelId: provider.modelName
+  }));
 }
 
 function chooseJudgeProvider(providers: CouncilProvider[]): CouncilProvider {

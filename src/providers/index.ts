@@ -4,6 +4,8 @@ import type { CouncilProvider, ProviderMode } from "./types.js";
 import { LiveProvider } from "./liveProvider.js";
 import { MockProvider } from "./mockProvider.js";
 import { createOllamaProvider } from "./ollamaProvider.js";
+import { ProviderRegistry } from "./registry.js";
+import type { SeatBinding } from "./seatBindings.js";
 
 const ollamaSeats = ["gpt", "claude", "grok"] as const;
 
@@ -113,6 +115,47 @@ export function createProviderForAgent(
 ): CouncilProvider {
   const providers = createProviders(config, modeOverride);
   return providers.find((provider) => provider.agentId === agentId) ?? providers[0];
+}
+
+export function createBoundProviders(
+  config: RuntimeConfig,
+  registry: ProviderRegistry,
+  bindings: SeatBinding[]
+): CouncilProvider[] {
+  const expectedSeats = ["gpt", "claude", "grok"];
+  if (bindings.length !== expectedSeats.length || expectedSeats.some((seatId) => !bindings.some((item) => item.seatId === seatId))) {
+    throw new Error("Assign a configured provider and model to each of the three Council seats before starting a run.");
+  }
+
+  const providers = bindings.map((binding) => {
+    const provider = registry.get(binding.providerId, config);
+    if (!provider.enabled) throw new Error(`${binding.providerId} is disabled but assigned to ${binding.seatId}.`);
+    if (binding.providerId === "ollama") {
+      return createOllamaProvider({
+        agentId: binding.seatId,
+        baseUrl: provider.endpoint,
+        systemPrompt: seatSystemPrompt(binding.seatId)
+      }, binding.modelId);
+    }
+    if (!provider.apiKey) throw new Error(`${binding.providerId} has no configured API key.`);
+    return new LiveProvider({
+      kind: binding.providerId,
+      apiKey: provider.apiKey,
+      endpoint: provider.endpoint,
+      modelName: binding.modelId,
+      agentId: binding.seatId
+    });
+  });
+
+  if (config.includeVoxis && providers.some((provider) => provider.mode !== "ollama")) {
+    providers.push(new MockProvider("voxis"));
+  }
+  return providers;
+}
+
+export function providerModeFor(providers: CouncilProvider[]): ProviderMode {
+  if (providers.every((provider) => provider.mode === "ollama")) return "ollama";
+  return providers.every((provider) => provider.mode === "mock") ? "mock" : "live";
 }
 
 function seatSystemPrompt(agentId: (typeof ollamaSeats)[number]): string {

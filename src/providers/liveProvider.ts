@@ -13,6 +13,7 @@ type LiveProviderConfig = {
   apiKey: string;
   modelName: string;
   agentId: AgentId;
+  endpoint?: string;
 };
 
 export class LiveProvider implements CouncilProvider {
@@ -250,9 +251,9 @@ export class LiveProvider implements CouncilProvider {
   }
 
   private async requestOpenAiCompatible(system: string, user: string) {
-    const endpoint = this.config.kind === "xai"
-      ? "https://api.x.ai/v1/chat/completions"
-      : "https://api.openai.com/v1/chat/completions";
+    const endpoint = `${(this.config.endpoint ?? (this.config.kind === "xai"
+      ? "https://api.x.ai/v1"
+      : "https://api.openai.com/v1")).replace(/\/$/, "")}/chat/completions`;
 
     const response = await fetch(endpoint, {
       method: "POST",
@@ -288,7 +289,8 @@ export class LiveProvider implements CouncilProvider {
   }
 
   private async requestAnthropic(system: string, user: string) {
-    const response = await fetch("https://api.anthropic.com/v1/messages", {
+    const endpoint = `${(this.config.endpoint ?? "https://api.anthropic.com/v1").replace(/\/$/, "")}/messages`;
+    const response = await fetch(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

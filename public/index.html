@@ -32,6 +32,7 @@
       <nav class="view-nav" aria-label="Council surfaces">
         <button type="button" id="show-chamber" class="nav-button active">Chamber</button>
         <button type="button" id="show-conversation" class="nav-button">Conversation</button>
+        <button type="button" id="show-settings" class="nav-button">Settings</button>
       </nav>
 
       <main id="chamber-view" class="grid">
@@ -67,6 +68,7 @@
               <label>
                 Provider
                 <select id="mode" name="mode">
+                  <option value="">Use saved seat assignments</option>
                   <option value="mock">Mock</option>
                   <option value="live">Live</option>
                   <option value="ollama">Ollama offline</option>
@@ -162,6 +164,47 @@
             </div>
             <p class="status-line">One model answers here. A full council run starts only if you ask for the chamber, or confirm an offer.</p>
           </form>
+        </section>
+      </main>
+
+      <main id="settings-view" class="settings-shell hidden" hidden>
+        <section class="panel settings-index">
+          <div class="panel-header">
+            <div>
+              <p class="eyebrow">Settings</p>
+              <h2>Configure the Council</h2>
+            </div>
+          </div>
+          <nav class="settings-nav" aria-label="Settings destinations">
+            <button type="button" id="show-provider-settings" class="nav-button active">Provider APIs</button>
+            <button type="button" id="show-seat-settings" class="nav-button">LLM Seats</button>
+          </nav>
+          <p class="status-line">Provider credentials belong here, separately from seat assignments.</p>
+        </section>
+        <section id="provider-settings" class="panel settings-content">
+          <div class="panel-header">
+            <div>
+              <p class="eyebrow">Provider APIs</p>
+              <h2>Credentials and connections</h2>
+            </div>
+          </div>
+          <p class="status-line">Credentials are encrypted on this server and never returned to the browser. A blank key keeps the saved key unchanged.</p>
+          <p id="credential-setup-note" class="status-line hidden" role="status"></p>
+          <div id="provider-cards" class="provider-cards"></div>
+        </section>
+        <section id="seat-settings" class="panel settings-content hidden">
+          <div class="panel-header">
+            <div>
+              <p class="eyebrow">LLM Seats</p>
+              <h2>Assign models to the Council</h2>
+            </div>
+          </div>
+          <p class="status-line">Recommendations are capability-based guidance, not measured performance. You can override them.</p>
+          <div id="seat-cards" class="seat-cards"></div>
+          <div class="form-row settings-actions">
+            <p id="seat-settings-status" class="status-line" role="status"></p>
+            <button type="button" id="save-seat-settings">Save Changes</button>
+          </div>
         </section>
       </main>
     </div>

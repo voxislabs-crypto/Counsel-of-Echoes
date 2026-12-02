@@ -1,0 +1,265 @@
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+export const providerIds = ["openai", "anthropic", "xai", "ollama"] as const;
+export type ProviderId = (typeof providerIds)[number];
+
+export type ProviderDetails = {
+  providerId: ProviderId;
+  enabled: boolean;
+  configured: boolean;
+  hasCredential: boolean;
+  endpoint: string;
+  models: string[];
+  credentialSource: "environment" | "saved" | "none";
+  connectionStatus: "untested" | "connected" | "failed";
+  lastTestedAt?: string;
+};
+
+type StoredProvider = {
+  enabled: boolean;
+  endpoint?: string;
+  encryptedCredential?: string;
+  models: string[];
+  connectionStatus?: "untested" | "connected" | "failed";
+  lastTestedAt?: string;
+};
+
+type DiskState = Partial<Record<ProviderId, StoredProvider>>;
+
+const DEFAULT_ENDPOINTS: Record<ProviderId, string> = {
+  openai: "https://api.openai.com/v1",
+  anthropic: "https://api.anthropic.com/v1",
+  xai: "https://api.x.ai/v1",
+  ollama: "http://localhost:11434"
+};
+
+export class ProviderRegistry {
+  private readonly filePath: string;
+  private state: DiskState = {};
+  private readonly encryptionKey?: Buffer;
+
+  constructor(
+    directory = path.resolve(process.cwd(), "data", "providers"),
+    secret = process.env.COE_CREDENTIAL_ENCRYPTION_KEY
+  ) {
+    this.filePath = path.join(directory, "registry.json");
+    if (secret) {
+      if (Buffer.byteLength(secret) < 32) {
+        throw new Error("COE_CREDENTIAL_ENCRYPTION_KEY must contain at least 32 bytes of random material.");
+      }
+      this.encryptionKey = createHash("sha256").update(secret).digest();
+    }
+  }
+
+  get encryptionConfigured(): boolean {
+    return Boolean(this.encryptionKey);
+  }
+
+  async initialize(): Promise<void> {
+    await mkdir(path.dirname(this.filePath), { recursive: true });
+    try {
+      const content = await readFile(this.filePath, "utf8");
+      this.state = JSON.parse(content) as DiskState;
+      if (Object.values(this.state).some((item) => item?.encryptedCredential) && !this.encryptionKey) {
+        throw new Error("COE_CREDENTIAL_ENCRYPTION_KEY is required to read saved provider credentials.");
+      }
+    } catch (error) {
+      if (isMissingFile(error)) return;
+      throw error;
+    }
+  }
+
+  list(runtime: {
+    openAiKey?: string;
+    anthropicKey?: string;
+    xAiKey?: string;
+    ollamaUrl: string;
+    openAiModel: string;
+    anthropicModel: string;
+    xAiModel: string;
+  }): ProviderDetails[] {
+    return providerIds.map((providerId) => {
+      const saved = this.state[providerId];
+      const env = this.environmentCredential(providerId, runtime);
+      const hasCredential = providerId === "ollama" || Boolean(saved?.encryptedCredential || env);
+      const configured = providerId === "ollama" ? saved?.enabled !== false : hasCredential && saved?.enabled !== false;
+      return {
+        providerId,
+        enabled: saved?.enabled !== false,
+        configured,
+        hasCredential: providerId !== "ollama" && hasCredential,
+        endpoint: saved?.endpoint ?? (providerId === "ollama" ? runtime.ollamaUrl : DEFAULT_ENDPOINTS[providerId]),
+        models: saved?.models?.length ? [...saved.models] : this.defaultModels(providerId, runtime),
+        credentialSource: saved?.encryptedCredential ? "saved" : env ? "environment" : "none",
+        connectionStatus: saved?.connectionStatus ?? "untested",
+        ...(saved?.lastTestedAt ? { lastTestedAt: saved.lastTestedAt } : {})
+      };
+    });
+  }
+
+  get(providerId: ProviderId, runtime: {
+    openAiKey?: string;
+    anthropicKey?: string;
+    xAiKey?: string;
+    ollamaUrl: string;
+    openAiModel: string;
+    anthropicModel: string;
+    xAiModel: string;
+  }): { endpoint: string; apiKey?: string; enabled: boolean } {
+    const saved = this.state[providerId];
+    return {
+      endpoint: saved?.endpoint ?? (providerId === "ollama" ? runtime.ollamaUrl : DEFAULT_ENDPOINTS[providerId]),
+      apiKey: saved?.encryptedCredential
+        ? this.decrypt(saved.encryptedCredential)
+        : this.environmentCredential(providerId, runtime),
+      enabled: saved?.enabled !== false
+    };
+  }
+
+  async save(providerId: ProviderId, input: { apiKey?: string; endpoint?: string; enabled?: boolean }): Promise<void> {
+    const existing = this.state[providerId] ?? { enabled: true, models: [] };
+    const apiKey = input.apiKey?.trim();
+    if (apiKey && providerId !== "ollama" && !this.encryptionKey) {
+      throw new Error("Set COE_CREDENTIAL_ENCRYPTION_KEY before saving API keys.");
+    }
+    const endpoint = input.endpoint === undefined ? existing.endpoint : validateEndpoint(input.endpoint);
+    const changed = Boolean(apiKey) || (input.endpoint !== undefined && endpoint !== existing.endpoint);
+    this.state[providerId] = {
+      enabled: input.enabled ?? existing.enabled,
+      ...(endpoint ? { endpoint } : {}),
+      ...(apiKey
+        ? { encryptedCredential: this.encrypt(apiKey) }
+        : existing.encryptedCredential ? { encryptedCredential: existing.encryptedCredential } : {}),
+      models: existing.models,
+      connectionStatus: changed ? "untested" : existing.connectionStatus,
+      ...(changed ? {} : existing.lastTestedAt ? { lastTestedAt: existing.lastTestedAt } : {})
+    };
+    await this.persist();
+  }
+
+  async updateModels(providerId: ProviderId, models: string[]): Promise<void> {
+    const existing = this.state[providerId] ?? { enabled: true, models: [] };
+    this.state[providerId] = {
+      ...existing,
+      models: [...new Set(models)].slice(0, 500),
+      connectionStatus: "connected",
+      lastTestedAt: new Date().toISOString()
+    };
+    await this.persist();
+  }
+
+  async recordConnectionTest(providerId: ProviderId, succeeded: boolean): Promise<void> {
+    const existing = this.state[providerId] ?? { enabled: true, models: [] };
+    this.state[providerId] = {
+      ...existing,
+      connectionStatus: succeeded ? "connected" : "failed",
+      lastTestedAt: new Date().toISOString()
+    };
+    await this.persist();
+  }
+
+  private environmentCredential(providerId: ProviderId, runtime: {
+    openAiKey?: string; anthropicKey?: string; xAiKey?: string;
+  }): string | undefined {
+    switch (providerId) {
+      case "openai": return runtime.openAiKey;
+      case "anthropic": return runtime.anthropicKey;
+      case "xai": return runtime.xAiKey;
+      case "ollama": return undefined;
+    }
+  }
+
+  private defaultModels(providerId: ProviderId, runtime: {
+    openAiModel: string; anthropicModel: string; xAiModel: string;
+  }): string[] {
+    switch (providerId) {
+      case "openai": return [runtime.openAiModel];
+      case "anthropic": return [runtime.anthropicModel];
+      case "xai": return [runtime.xAiModel];
+      case "ollama": return [];
+    }
+  }
+
+  private encrypt(value: string): string {
+    if (!this.encryptionKey) throw new Error("Set COE_CREDENTIAL_ENCRYPTION_KEY before saving API keys.");
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", this.encryptionKey, iv);
+    const ciphertext = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+    return [iv.toString("base64"), cipher.getAuthTag().toString("base64"), ciphertext.toString("base64")].join(".");
+  }
+
+  private decrypt(value: string): string {
+    if (!this.encryptionKey) throw new Error("COE_CREDENTIAL_ENCRYPTION_KEY is required to read saved provider credentials.");
+    const [iv, tag, ciphertext] = value.split(".");
+    try {
+      const decipher = createDecipheriv("aes-256-gcm", this.encryptionKey, Buffer.from(iv, "base64"));
+      decipher.setAuthTag(Buffer.from(tag, "base64"));
+      return Buffer.concat([decipher.update(Buffer.from(ciphertext, "base64")), decipher.final()]).toString("utf8");
+    } catch {
+      throw new Error("Saved provider credentials could not be decrypted. Check COE_CREDENTIAL_ENCRYPTION_KEY.");
+    }
+  }
+
+  private async persist(): Promise<void> {
+    await writeFile(this.filePath, JSON.stringify(this.state, null, 2), { encoding: "utf8", mode: 0o600 });
+  }
+}
+
+export async function discoverProviderModels(
+  providerId: ProviderId,
+  endpoint: string,
+  apiKey?: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<string[]> {
+  const base = validateEndpoint(endpoint).replace(/\/$/, "");
+  const url = providerId === "ollama"
+    ? `${base}/api/tags`
+    : providerId === "anthropic" ? `${base}/models?limit=100` : `${base}/models`;
+  const headers: Record<string, string> = {};
+  if (providerId === "anthropic" && apiKey) {
+    headers["x-api-key"] = apiKey;
+    headers["anthropic-version"] = "2023-06-01";
+  } else if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+  let response: Response;
+  try {
+    response = await fetchImpl(url, { headers, signal: AbortSignal.timeout(15_000) });
+  } catch {
+    throw new Error("Could not connect to the provider endpoint.");
+  }
+  if (!response.ok) throw new Error(`Provider connection failed (HTTP ${response.status}). Check the endpoint and credentials.`);
+  let body: Record<string, unknown>;
+  try {
+    body = await response.json() as Record<string, unknown>;
+  } catch {
+    throw new Error("Provider returned an invalid model catalog.");
+  }
+  const rows = providerId === "ollama" ? body.models : body.data;
+  if (!Array.isArray(rows)) throw new Error("Provider returned an invalid model catalog.");
+  return rows.flatMap((row) => {
+    if (!row || typeof row !== "object") return [];
+    const model = row as Record<string, unknown>;
+    const id = typeof model.id === "string" ? model.id : typeof model.name === "string" ? model.name : "";
+    return id ? [id] : [];
+  }).slice(0, 500);
+}
+
+function validateEndpoint(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("Endpoint must be a valid HTTP or HTTPS URL.");
+  }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash) {
+    throw new Error("Endpoint must be an HTTP or HTTPS URL without embedded credentials or fragments.");
+  }
+  return url.toString().replace(/\/$/, "");
+}
+
+function isMissingFile(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && "code" in error && error.code === "ENOENT");
+}

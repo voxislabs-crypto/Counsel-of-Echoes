@@ -21,6 +21,13 @@ test("a second critique does not run without three live sources", async () => {
     });
     const completed = record.events.filter((event) => event.type === "critique.completed");
     const round = record.events.find((event) => event.type === "critique.round");
+    assert.deepEqual(record.configurationSnapshot?.map(({ seatId, providerId, modelId }) => ({
+      seatId, providerId, modelId
+    })), [
+      { seatId: "gpt", providerId: "mock", modelId: "mock-gpt" },
+      { seatId: "claude", providerId: "mock", modelId: "mock-claude" },
+      { seatId: "grok", providerId: "mock", modelId: "mock-grok" }
+    ]);
     assert.equal(completed.length, 3);
     assert.equal(round?.payload.ran, false);
     assert.equal(round?.payload.kept, "first");

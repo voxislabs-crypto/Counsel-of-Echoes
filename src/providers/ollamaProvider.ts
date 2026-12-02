@@ -43,8 +43,8 @@ export function composeSeatPrompt(systemPrompt: string, voxisContext?: string): 
   return `${systemPrompt}\n\nPersona context:\n${block}`;
 }
 
-export function createOllamaProvider(config: OllamaProviderConfig): CouncilProvider {
-  const modelName = MODEL_MAP[config.agentId];
+export function createOllamaProvider(config: OllamaProviderConfig, modelOverride?: string): CouncilProvider {
+  const modelName = modelOverride ?? MODEL_MAP[config.agentId];
 
   return {
     agentId: config.agentId,
