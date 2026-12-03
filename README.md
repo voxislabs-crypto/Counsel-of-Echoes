@@ -33,6 +33,8 @@ cp .env.example .env
 npm run dev
 ```
 
+`npm install` configures the repository's `.githooks` pre-commit guard through `npm run prepare`. Run the same check independently with `npm run security:check-staged`.
+
 Then open `http://localhost:3000`.
 
 The default mode is `mock`, so the app runs without API keys.

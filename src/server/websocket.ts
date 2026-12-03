@@ -1,7 +1,11 @@
 import type { Server } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import { RunStore } from "../store/runStore.js";
-import { isAllowedLocalHost, isAllowedLocalOrigin } from "./security.js";
+import {
+  isAllowedLocalHost,
+  isAllowedLocalOrigin,
+  readSecurityHeaders,
+} from "./security.js";
 
 type ClientState = {
   socket: WebSocket;
@@ -13,9 +17,18 @@ export function attachCouncilWebSocket(server: Server, store: RunStore) {
   const clients = new Set<ClientState>();
 
   server.on("upgrade", (request, socket, head) => {
-    if (!request.url?.startsWith("/ws")
-      || !isAllowedLocalHost(request.headers.host, request.socket.localPort)
-      || !isAllowedLocalOrigin(request.headers.origin, request.headers.host, request.socket.localPort)) {
+    const headers = readSecurityHeaders(request);
+    if (
+      !request.url?.startsWith("/ws") ||
+      !headers ||
+      headers.csrf !== undefined ||
+      !isAllowedLocalHost(headers.host, request.socket.localPort) ||
+      !isAllowedLocalOrigin(
+        headers.origin,
+        headers.host,
+        request.socket.localPort,
+      )
+    ) {
       socket.destroy();
       return;
     }
@@ -26,7 +39,10 @@ export function attachCouncilWebSocket(server: Server, store: RunStore) {
 
       websocket.on("message", (raw) => {
         try {
-          const message = JSON.parse(raw.toString()) as { type?: string; runId?: string };
+          const message = JSON.parse(raw.toString()) as {
+            type?: string;
+            runId?: string;
+          };
 
           if (message.type === "subscribe" && message.runId) {
             state.subscribedRunId = message.runId;
@@ -39,7 +55,12 @@ export function attachCouncilWebSocket(server: Server, store: RunStore) {
             }
           }
         } catch {
-          websocket.send(JSON.stringify({ type: "error", message: "Invalid websocket message" }));
+          websocket.send(
+            JSON.stringify({
+              type: "error",
+              message: "Invalid websocket message",
+            }),
+          );
         }
       });
 
@@ -51,7 +72,10 @@ export function attachCouncilWebSocket(server: Server, store: RunStore) {
 
   store.subscribe((event) => {
     for (const client of clients) {
-      if (client.subscribedRunId === event.runId && client.socket.readyState === client.socket.OPEN) {
+      if (
+        client.subscribedRunId === event.runId &&
+        client.socket.readyState === client.socket.OPEN
+      ) {
         client.socket.send(JSON.stringify(event));
       }
     }

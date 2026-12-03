@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -137,7 +138,7 @@ test("state-changing routes require a matching local Origin and CSRF header", as
       body,
       origin,
     });
-    assert.equal(response.status, 403, origin);
+    assert.equal(response.status, 400, origin);
   }
 
   const missingOrigin = await request(harness, endpoint, {
@@ -163,7 +164,7 @@ test("state-changing routes require a matching local Origin and CSRF header", as
     body,
     csrf: "wrong",
   });
-  assert.equal(wrongCsrf.status, 403);
+  assert.equal(wrongCsrf.status, 400);
 
   const protectedDelete = await request(
     harness,
@@ -194,6 +195,37 @@ test("state-changing routes require a matching local Origin and CSRF header", as
   assert.equal(validMutation.status, 200);
 });
 
+test("HTTP rejects duplicate and unexpected security header values", async (context) => {
+  const harness = await createHarness(context);
+  const origin = `http://127.0.0.1:${harness.port}`;
+  const host = `127.0.0.1:${harness.port}`;
+
+  for (const rawHeaders of [
+    [`Host: ${host}`, `Host: ${host}`],
+    [
+      `Host: ${host}`,
+      `Origin: ${origin}`,
+      `Origin: ${origin}`,
+      "X-COE-CSRF: 1",
+    ],
+    [`Host: ${host}`, `Origin: ${origin}`, "X-COE-CSRF: 1", "X-COE-CSRF: 1"],
+    [`Host: ${host}`, `Origin: ${origin}`, "X-COE-CSRF: unexpected"],
+  ]) {
+    const response = await rawRequest(
+      harness.port,
+      "/api/providers/openai",
+      rawHeaders,
+    );
+    assert.equal(response.status, 400, rawHeaders.join("\n"));
+  }
+
+  const unexpectedCsrfOnRead = await rawRequest(harness.port, "/api/config", [
+    `Host: ${host}`,
+    "X-COE-CSRF: unexpected",
+  ]);
+  assert.equal(unexpectedCsrfOnRead.status, 400);
+});
+
 test("seat binding updates require the same Origin and CSRF checks", async (context) => {
   const harness = await createHarness(context);
   const bindings = ["gpt", "claude", "grok"].map((seatId) => ({
@@ -207,7 +239,7 @@ test("seat binding updates require the same Origin and CSRF checks", async (cont
     body: { bindings },
     origin: "http://attacker.example",
   });
-  assert.equal(rejected.status, 403);
+  assert.equal(rejected.status, 400);
   assert.equal(harness.seatBindings.getBindings().length, 0);
 
   const accepted = await request(harness, "/api/seats", {
@@ -246,6 +278,16 @@ test("WebSocket upgrades require a trusted local Origin", async (context) => {
     });
     if (opened) socket.close();
     assert.equal(opened, false, origin ?? "missing Origin");
+  }
+
+  const host = `127.0.0.1:${harness.port}`;
+  const origin = `http://${host}`;
+  for (const rawHeaders of [
+    [`Host: ${host}`, `Host: ${host}`, `Origin: ${origin}`],
+    [`Host: ${host}`, `Origin: ${origin}`, `Origin: ${origin}`],
+    [`Host: ${host}`, `Origin: ${origin}`, "X-COE-CSRF: 1"],
+  ]) {
+    assert.equal(await rawWebSocketUpgrade(harness.port, rawHeaders), false);
   }
 });
 
@@ -390,6 +432,60 @@ async function request(
   if (result.raw.startsWith("{"))
     body = JSON.parse(result.raw) as Record<string, unknown>;
   return { ...result, body };
+}
+
+async function rawRequest(
+  port: number,
+  pathname: string,
+  headers: string[],
+): Promise<{ status: number; raw: string }> {
+  const response = await rawHttpExchange(
+    port,
+    [
+      `POST ${pathname} HTTP/1.1`,
+      ...headers,
+      "Content-Type: application/json",
+      "Content-Length: 2",
+      "Connection: close",
+      "",
+      "{}",
+    ].join("\r\n"),
+  );
+  const status = Number(/^HTTP\/1\.1 (\d{3})/.exec(response)?.[1] ?? 0);
+  return { status, raw: response };
+}
+
+async function rawWebSocketUpgrade(
+  port: number,
+  headers: string[],
+): Promise<boolean> {
+  const response = await rawHttpExchange(
+    port,
+    [
+      "GET /ws HTTP/1.1",
+      ...headers,
+      "Upgrade: websocket",
+      "Connection: Upgrade",
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+      "Sec-WebSocket-Version: 13",
+      "",
+      "",
+    ].join("\r\n"),
+  );
+  return response.startsWith("HTTP/1.1 101");
+}
+
+function rawHttpExchange(port: number, request: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    const socket = net.connect(port, "127.0.0.1", () => socket.write(request));
+    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+    socket.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    socket.on("close", () => {
+      if (!chunks.length) resolve("");
+    });
+    socket.on("error", reject);
+  });
 }
 
 async function listen(

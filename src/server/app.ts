@@ -5,15 +5,27 @@ import { CouncilService } from "../core/council.js";
 import type { RuntimeConfig } from "../providers/index.js";
 import type { ProviderMode } from "../providers/types.js";
 import { agentProfiles } from "../core/agents.js";
-import { discoverProviderModels, providerIds, type ProviderId, type ProviderRegistry } from "../providers/registry.js";
-import { councilSeatIds, type SeatBindingStore } from "../providers/seatBindings.js";
+import {
+  discoverProviderModels,
+  providerIds,
+  type ProviderId,
+  type ProviderRegistry,
+} from "../providers/registry.js";
+import {
+  councilSeatIds,
+  type SeatBindingStore,
+} from "../providers/seatBindings.js";
 import { EvalService } from "../evals/service.js";
 import {
   ConversationNotFound,
   ConversationPersistError,
-  type ConversationService
+  type ConversationService,
 } from "../conversation/service.js";
-import { isAllowedLocalHost, isAllowedLocalOrigin } from "./security.js";
+import {
+  isAllowedLocalHost,
+  isAllowedLocalOrigin,
+  readSecurityHeaders,
+} from "./security.js";
 
 type AppDependencies = {
   council: CouncilService;
@@ -25,20 +37,48 @@ type AppDependencies = {
   seatBindings?: SeatBindingStore;
 };
 
-export function createApp({ council, store, config, evals, conversations, providerRegistry, seatBindings }: AppDependencies) {
+export function createApp({
+  council,
+  store,
+  config,
+  evals,
+  conversations,
+  providerRegistry,
+  seatBindings,
+}: AppDependencies) {
   const app = express();
   const publicDir = path.resolve(process.cwd(), "public");
 
   app.use((request, response, next) => {
+    const headers = readSecurityHeaders(request);
     const applicationPort = request.socket.localPort;
-    if (!isAllowedLocalHost(request.headers.host, applicationPort)) {
+    if (!headers || !isAllowedLocalHost(headers.host, applicationPort)) {
       response.status(400).json({ message: "Invalid local Host header." });
       return;
     }
-    if (request.path.startsWith("/api") && ["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) {
-      if (!isAllowedLocalOrigin(request.headers.origin, request.headers.host, applicationPort)
-        || request.headers["x-coe-csrf"] !== "1") {
-        response.status(403).json({ message: "A trusted local Origin and CSRF header are required." });
+    if (headers.csrf !== undefined && headers.csrf !== "1") {
+      response
+        .status(400)
+        .json({ message: "Invalid request security header." });
+      return;
+    }
+    if (
+      headers.origin !== undefined &&
+      !isAllowedLocalOrigin(headers.origin, headers.host, applicationPort)
+    ) {
+      response.status(400).json({ message: "Invalid browser Origin header." });
+      return;
+    }
+    if (
+      request.path.startsWith("/api") &&
+      ["POST", "PUT", "PATCH", "DELETE"].includes(request.method)
+    ) {
+      if (!headers.origin || headers.csrf !== "1") {
+        response
+          .status(403)
+          .json({
+            message: "A trusted local Origin and CSRF header are required.",
+          });
         return;
       }
     }
@@ -54,14 +94,17 @@ export function createApp({ council, store, config, evals, conversations, provid
       includeVoxis: config.includeVoxis,
       availableModes: ["mock", "live", "ollama"],
       ollamaUrl: config.ollamaUrl,
-      credentialEncryptionConfigured: providerRegistry?.encryptionConfigured ?? false,
-      agents: Object.values(agentProfiles)
+      credentialEncryptionConfigured:
+        providerRegistry?.encryptionConfigured ?? false,
+      agents: Object.values(agentProfiles),
     });
   });
 
   app.get("/api/providers", (_request, response) => {
     if (!providerRegistry) {
-      response.status(503).json({ message: "Provider settings are unavailable." });
+      response
+        .status(503)
+        .json({ message: "Provider settings are unavailable." });
       return;
     }
     response.json({ providers: providerRegistry.list(config) });
@@ -70,17 +113,40 @@ export function createApp({ council, store, config, evals, conversations, provid
   app.post("/api/providers/:providerId", async (request, response) => {
     const providerId = readProviderId(request.params.providerId);
     if (!providerRegistry || !providerId) {
-      response.status(providerId ? 503 : 400).json({ message: providerId ? "Provider settings are unavailable." : "Unknown provider." });
+      response
+        .status(providerId ? 503 : 400)
+        .json({
+          message: providerId
+            ? "Provider settings are unavailable."
+            : "Unknown provider.",
+        });
       return;
     }
-    const apiKey = typeof request.body?.apiKey === "string" ? request.body.apiKey : undefined;
-    const endpoint = typeof request.body?.endpoint === "string" ? request.body.endpoint : undefined;
-    const enabled = typeof request.body?.enabled === "boolean" ? request.body.enabled : undefined;
-    if (providerId !== "ollama" && apiKey !== undefined && apiKey.length > 2000) {
+    const apiKey =
+      typeof request.body?.apiKey === "string"
+        ? request.body.apiKey
+        : undefined;
+    const endpoint =
+      typeof request.body?.endpoint === "string"
+        ? request.body.endpoint
+        : undefined;
+    const enabled =
+      typeof request.body?.enabled === "boolean"
+        ? request.body.enabled
+        : undefined;
+    if (
+      providerId !== "ollama" &&
+      apiKey !== undefined &&
+      apiKey.length > 2000
+    ) {
       response.status(400).json({ message: "API key is too long." });
       return;
     }
-    if (providerId === "ollama" && !endpoint && !providerRegistry.get(providerId, config).endpoint) {
+    if (
+      providerId === "ollama" &&
+      !endpoint &&
+      !providerRegistry.get(providerId, config).endpoint
+    ) {
       response.status(400).json({ message: "An Ollama endpoint is required." });
       return;
     }
@@ -88,35 +154,62 @@ export function createApp({ council, store, config, evals, conversations, provid
       await providerRegistry.save(providerId, {
         ...(apiKey !== undefined ? { apiKey } : {}),
         ...(endpoint !== undefined ? { endpoint } : {}),
-        ...(enabled !== undefined ? { enabled } : {})
+        ...(enabled !== undefined ? { enabled } : {}),
       });
-      response.json({ provider: providerRegistry.list(config).find((item) => item.providerId === providerId) });
+      response.json({
+        provider: providerRegistry
+          .list(config)
+          .find((item) => item.providerId === providerId),
+      });
     } catch (error) {
-      response.status(400).json({ message: errorMessage(error, "Provider settings could not be saved.") });
+      response
+        .status(400)
+        .json({
+          message: errorMessage(error, "Provider settings could not be saved."),
+        });
     }
   });
 
   app.post("/api/providers/:providerId/test", async (request, response) => {
     const providerId = readProviderId(request.params.providerId);
     if (!providerRegistry || !providerId) {
-      response.status(providerId ? 503 : 400).json({ message: providerId ? "Provider settings are unavailable." : "Unknown provider." });
+      response
+        .status(providerId ? 503 : 400)
+        .json({
+          message: providerId
+            ? "Provider settings are unavailable."
+            : "Unknown provider.",
+        });
       return;
     }
-    if (Object.hasOwn(request.body ?? {}, "endpoint") || Object.hasOwn(request.body ?? {}, "apiKey")) {
-      response.status(400).json({ message: "Save provider settings before testing the connection." });
+    if (
+      Object.hasOwn(request.body ?? {}, "endpoint") ||
+      Object.hasOwn(request.body ?? {}, "apiKey")
+    ) {
+      response
+        .status(400)
+        .json({
+          message: "Save provider settings before testing the connection.",
+        });
       return;
     }
     try {
       const current = providerRegistry.get(providerId, config);
       const { endpoint, apiKey } = current;
       if (providerId !== "ollama" && !apiKey) {
-        response.status(400).json({ message: "Enter an API key before testing this provider." });
+        response
+          .status(400)
+          .json({ message: "Enter an API key before testing this provider." });
         return;
       }
       const models = await discoverProviderModels(providerId, endpoint, apiKey);
       if (models.length === 0) {
         await providerRegistry.recordConnectionTest(providerId, false);
-        response.status(502).json({ message: "The connection succeeded, but no models were returned." });
+        response
+          .status(502)
+          .json({
+            message: "The connection succeeded, but no models were returned.",
+          });
         return;
       }
       await providerRegistry.updateModels(providerId, models);
@@ -125,10 +218,17 @@ export function createApp({ council, store, config, evals, conversations, provid
       try {
         await providerRegistry.recordConnectionTest(providerId, false);
       } catch {
-        response.status(500).json({ message: "The test result could not be saved." });
+        response
+          .status(500)
+          .json({ message: "The test result could not be saved." });
         return;
       }
-      response.status(400).json({ message: "Provider connection test failed. Check the saved endpoint and credentials." });
+      response
+        .status(400)
+        .json({
+          message:
+            "Provider connection test failed. Check the saved endpoint and credentials.",
+        });
     }
   });
 
@@ -145,32 +245,59 @@ export function createApp({ council, store, config, evals, conversations, provid
       response.status(503).json({ message: "Seat settings are unavailable." });
       return;
     }
-    if (!Array.isArray(request.body?.bindings) || request.body.bindings.length !== councilSeatIds.length) {
-      response.status(400).json({ message: "Assign a provider and model to each of the three Council seats." });
+    if (
+      !Array.isArray(request.body?.bindings) ||
+      request.body.bindings.length !== councilSeatIds.length
+    ) {
+      response
+        .status(400)
+        .json({
+          message:
+            "Assign a provider and model to each of the three Council seats.",
+        });
       return;
     }
     try {
-      const availableProviders = new Map(providerRegistry.list(config).map((provider) => [provider.providerId, provider]));
+      const availableProviders = new Map(
+        providerRegistry
+          .list(config)
+          .map((provider) => [provider.providerId, provider]),
+      );
       const bindings = request.body.bindings as Array<Record<string, unknown>>;
       for (const binding of bindings) {
-        const provider = availableProviders.get(binding.providerId as ProviderId);
+        const provider = availableProviders.get(
+          binding.providerId as ProviderId,
+        );
         if (!provider?.configured || !provider.enabled) {
-          throw new Error(`${String(binding.providerId)} is not configured and enabled.`);
+          throw new Error(
+            `${String(binding.providerId)} is not configured and enabled.`,
+          );
         }
-        if (typeof binding.modelId !== "string" || !provider.models.includes(binding.modelId)) {
-          throw new Error(`The selected model is not available for ${String(binding.providerId)}.`);
+        if (
+          typeof binding.modelId !== "string" ||
+          !provider.models.includes(binding.modelId)
+        ) {
+          throw new Error(
+            `The selected model is not available for ${String(binding.providerId)}.`,
+          );
         }
       }
-      await seatBindings.save(bindings as Parameters<SeatBindingStore["save"]>[0]);
+      await seatBindings.save(
+        bindings as Parameters<SeatBindingStore["save"]>[0],
+      );
       response.json({ seats: seatBindings.list() });
     } catch (error) {
-      response.status(400).json({ message: errorMessage(error, "Seat assignments could not be saved.") });
+      response
+        .status(400)
+        .json({
+          message: errorMessage(error, "Seat assignments could not be saved."),
+        });
     }
   });
 
   app.get("/api/runs", (_request, response) => {
     response.json({
-      runs: store.listRuns()
+      runs: store.listRuns(),
     });
   });
 
@@ -191,7 +318,7 @@ export function createApp({ council, store, config, evals, conversations, provid
       response.status(202).json(run);
     } catch (error) {
       response.status(400).json({
-        message: error instanceof Error ? error.message : "Invalid run request"
+        message: error instanceof Error ? error.message : "Invalid run request",
       });
     }
   });
@@ -199,30 +326,35 @@ export function createApp({ council, store, config, evals, conversations, provid
   app.post("/api/evals", async (request, response) => {
     try {
       const result = await evals.runSuite({
-        mode: readMode(request.body?.mode)
+        mode: readMode(request.body?.mode),
       });
       response.status(201).json(result);
     } catch (error) {
       response.status(400).json({
-        message: error instanceof Error ? error.message : "Evaluation run failed"
+        message:
+          error instanceof Error ? error.message : "Evaluation run failed",
       });
     }
   });
 
   app.get("/api/evals", async (_request, response) => {
     response.json({
-      evals: await evals.listSuites()
+      evals: await evals.listSuites(),
     });
   });
 
   app.post("/api/conversations", async (request, response) => {
     try {
       const created = await conversations.create({
-        metadata: readMetadata(request.body?.metadata)
+        metadata: readMetadata(request.body?.metadata),
       });
       response.status(201).json(created);
     } catch (error) {
-      response.status(400).json({ message: errorMessage(error, "Could not create the conversation") });
+      response
+        .status(400)
+        .json({
+          message: errorMessage(error, "Could not create the conversation"),
+        });
     }
   });
 
@@ -241,49 +373,69 @@ export function createApp({ council, store, config, evals, conversations, provid
     response.json(conversation);
   });
 
-  app.post("/api/conversations/:conversationId/messages", async (request, response) => {
-    const text = typeof request.body?.text === "string" ? request.body.text : "";
+  app.post(
+    "/api/conversations/:conversationId/messages",
+    async (request, response) => {
+      const text =
+        typeof request.body?.text === "string" ? request.body.text : "";
 
-    try {
-      const result = await conversations.postMessage(
-        request.params.conversationId,
-        text,
-        readMode(request.body?.mode)
-      );
-      response.json(result);
-    } catch (error) {
-      if (error instanceof ConversationNotFound) {
-        response.status(404).json({ message: error.message });
-        return;
+      try {
+        const result = await conversations.postMessage(
+          request.params.conversationId,
+          text,
+          readMode(request.body?.mode),
+        );
+        response.json(result);
+      } catch (error) {
+        if (error instanceof ConversationNotFound) {
+          response.status(404).json({ message: error.message });
+          return;
+        }
+
+        if (error instanceof ConversationPersistError) {
+          response.status(500).json({ message: error.message });
+          return;
+        }
+
+        response
+          .status(400)
+          .json({
+            message: errorMessage(error, "Could not accept the message"),
+          });
       }
-
-      if (error instanceof ConversationPersistError) {
-        response.status(500).json({ message: error.message });
-        return;
-      }
-
-      response.status(400).json({ message: errorMessage(error, "Could not accept the message") });
-    }
-  });
+    },
+  );
 
   app.post("/api/evals/:evalId/reviews", async (request, response) => {
-    const caseId = typeof request.body?.caseId === "string" ? request.body.caseId : "";
+    const caseId =
+      typeof request.body?.caseId === "string" ? request.body.caseId : "";
     const scores = readBlindScores(request.body?.scores);
-    const note = typeof request.body?.note === "string" ? request.body.note : "";
+    const note =
+      typeof request.body?.note === "string" ? request.body.note : "";
     if (!caseId || !scores) {
-      response.status(400).json({ message: "A case id and two scores from 0 to 5 are required." });
+      response
+        .status(400)
+        .json({
+          message: "A case id and two scores from 0 to 5 are required.",
+        });
       return;
     }
 
     try {
-      const result = await evals.recordBlindScores(request.params.evalId, { caseId, scores, note });
+      const result = await evals.recordBlindScores(request.params.evalId, {
+        caseId,
+        scores,
+        note,
+      });
       if (!result) {
         response.status(404).json({ message: "Evaluation run not found" });
         return;
       }
       response.json(result);
     } catch (error) {
-      response.status(400).json({ message: errorMessage(error, "Could not record the review") });
+      response
+        .status(400)
+        .json({ message: errorMessage(error, "Could not record the review") });
     }
   });
 
@@ -329,7 +481,9 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-function readBlindScores(value: unknown): [number | null, number | null] | undefined {
+function readBlindScores(
+  value: unknown,
+): [number | null, number | null] | undefined {
   if (!Array.isArray(value) || value.length !== 2) return undefined;
   const scores = value.map((item) => {
     if (item == null || item === "") return null;

@@ -14,6 +14,7 @@
     "eval:benchmark:report": "tsx src/evals/cli.ts --suite benchmark --report",
     "eval:benchmark:report:mock": "tsx src/evals/cli.ts --mode mock --suite benchmark --report",
     "security:check-staged": "node scripts/check-staged-secrets.mjs",
+    "prepare": "node scripts/install-git-hooks.mjs",
     "forge:packet": "tsx src/forge/cli.ts packet",
     "forge:review": "tsx src/forge/cli.ts review"
   },

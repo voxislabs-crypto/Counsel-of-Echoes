@@ -1,7 +1,34 @@
+import type { IncomingHttpHeaders } from "node:http";
+
 type LocalHost = {
   hostname: string;
   port: number;
 };
+
+type HeaderSource = {
+  headers: IncomingHttpHeaders;
+  rawHeaders: string[];
+};
+
+export type SecurityHeaders = {
+  host?: string;
+  origin?: string;
+  csrf?: string;
+};
+
+export function readSecurityHeaders(
+  source: HeaderSource,
+): SecurityHeaders | undefined {
+  const host = readSingleHeader(source, "host");
+  const origin = readSingleHeader(source, "origin");
+  const csrf = readSingleHeader(source, "x-coe-csrf");
+  if (host === null || origin === null || csrf === null) return undefined;
+  return {
+    ...(host !== undefined ? { host } : {}),
+    ...(origin !== undefined ? { origin } : {}),
+    ...(csrf !== undefined ? { csrf } : {}),
+  };
+}
 
 export function isAllowedLocalHost(
   value: string | undefined,
@@ -44,6 +71,25 @@ export function isAllowedLocalOrigin(
     originHost.port === requestHost.port &&
     (applicationPort === undefined || requestHost.port === applicationPort),
   );
+}
+
+function readSingleHeader(
+  source: HeaderSource,
+  name: string,
+): string | undefined | null {
+  const normalized = source.headers[name];
+  if (normalized !== undefined && typeof normalized !== "string") return null;
+
+  const values: string[] = [];
+  for (let index = 0; index < source.rawHeaders.length; index += 2) {
+    if (source.rawHeaders[index]?.toLowerCase() === name) {
+      values.push(source.rawHeaders[index + 1] ?? "");
+    }
+  }
+  if (values.length > 1) return null;
+  if (values.length === 0) return normalized;
+  if (values[0] !== normalized) return null;
+  return values[0] || null;
 }
 
 function parseLocalHost(value: string | undefined): LocalHost | undefined {

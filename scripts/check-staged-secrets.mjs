@@ -7,11 +7,12 @@ const staged = execFileSync("git", ["diff", "--cached", "--name-only", "-z"], {
   .filter(Boolean);
 const sensitivePath = /(^|\/)data\/(providers|settings)\//i;
 const sensitiveFile =
-  /(^|\/)(?:\.env(?:\..*)?|[^/]*(?:credentials?|secrets?)[^/]*|[^/]*\.(?:pem|p12|pfx|key))$/i;
+  /(^|\/)(?:(?:\.?[^/]*\.env)(?:\..*)?|[^/]*(?:credentials?|secrets?)[^/]*|[^/]*\.(?:pem|p12|pfx|key))$/i;
 const violations = staged.filter(
   (file) =>
     file !== ".env.example" &&
     file !== "scripts/check-staged-secrets.mjs" &&
+    file !== "scripts/check-staged-secrets.test.mjs" &&
     (sensitivePath.test(file) || sensitiveFile.test(file)),
 );
 
