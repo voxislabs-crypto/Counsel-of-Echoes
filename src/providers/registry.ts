@@ -1,5 +1,5 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 
 export const providerIds = ["openai", "anthropic", "xai", "ollama"] as const;
@@ -35,14 +35,36 @@ const DEFAULT_ENDPOINTS: Record<ProviderId, string> = {
   ollama: "http://localhost:11434"
 };
 
+export type ProviderPersistenceOperations = {
+  writeAndSync: (filePath: string, content: string) => Promise<void>;
+  replace: (source: string, destination: string) => Promise<void>;
+  remove: (filePath: string) => Promise<void>;
+};
+
+const persistenceOperations: ProviderPersistenceOperations = {
+  async writeAndSync(filePath, content) {
+    const file = await open(filePath, "wx", 0o600);
+    try {
+      await file.writeFile(content, "utf8");
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+  },
+  replace: rename,
+  remove: unlink
+};
+
 export class ProviderRegistry {
   private readonly filePath: string;
   private state: DiskState = {};
   private readonly encryptionKey?: Buffer;
+  private mutationQueue: Promise<void> = Promise.resolve();
 
   constructor(
     directory = path.resolve(process.cwd(), "data", "providers"),
-    secret = process.env.COE_CREDENTIAL_ENCRYPTION_KEY
+    secret = process.env.COE_CREDENTIAL_ENCRYPTION_KEY,
+    private readonly persistence = persistenceOperations
   ) {
     this.filePath = path.join(directory, "registry.json");
     if (secret) {
@@ -127,63 +149,75 @@ export class ProviderRegistry {
     enabled?: boolean;
     confirmEndpointChange?: boolean;
   }): Promise<void> {
-    const existing = this.state[providerId] ?? { enabled: true, models: [] };
     const apiKey = input.apiKey?.trim();
     if (apiKey && providerId !== "ollama" && !this.encryptionKey) {
       throw new Error("Set COE_CREDENTIAL_ENCRYPTION_KEY before saving API keys.");
     }
-    const endpoint = input.endpoint === undefined ? existing.endpoint : validateEndpoint(input.endpoint);
-    const effectiveEndpoint = existing.endpoint ?? DEFAULT_ENDPOINTS[providerId];
-    const endpointChanged = endpoint !== undefined && endpoint !== effectiveEndpoint;
-    if (endpointChanged && existing.encryptedCredential && !apiKey && input.confirmEndpointChange !== true) {
-      throw new Error("Re-enter the provider API key or explicitly confirm the endpoint change.");
-    }
-    const credentialChanged = Boolean(apiKey);
-    const changed = credentialChanged || endpointChanged;
-    this.state[providerId] = {
-      enabled: input.enabled ?? existing.enabled,
-      ...(endpoint ? { endpoint } : {}),
-      ...(apiKey
-        ? { encryptedCredential: this.encrypt(apiKey) }
-        : existing.encryptedCredential ? { encryptedCredential: existing.encryptedCredential } : {}),
-      models: endpointChanged ? [] : existing.models,
-      connectionStatus: changed ? "untested" : existing.connectionStatus,
-      ...(changed ? {} : existing.lastTestedAt ? { lastTestedAt: existing.lastTestedAt } : {})
-    };
-    await this.persist();
+    const requestedEndpoint = input.endpoint === undefined ? undefined : validateEndpoint(input.endpoint);
+    await this.mutate((state) => {
+      const existing = state[providerId] ?? { enabled: true, models: [] };
+      const endpoint = requestedEndpoint === undefined ? existing.endpoint : requestedEndpoint;
+      const effectiveEndpoint = existing.endpoint ?? DEFAULT_ENDPOINTS[providerId];
+      const endpointChanged = endpoint !== undefined && endpoint !== effectiveEndpoint;
+      if (endpointChanged && existing.encryptedCredential && !apiKey && input.confirmEndpointChange !== true) {
+        throw new Error("Re-enter the provider API key or explicitly confirm the endpoint change.");
+      }
+      const changed = Boolean(apiKey) || endpointChanged;
+      return {
+        ...state,
+        [providerId]: {
+          enabled: input.enabled ?? existing.enabled,
+          ...(endpoint ? { endpoint } : {}),
+          ...(apiKey
+            ? { encryptedCredential: this.encrypt(apiKey) }
+            : existing.encryptedCredential ? { encryptedCredential: existing.encryptedCredential } : {}),
+          models: endpointChanged ? [] : existing.models,
+          connectionStatus: changed ? "untested" : existing.connectionStatus,
+          ...(changed ? {} : existing.lastTestedAt ? { lastTestedAt: existing.lastTestedAt } : {})
+        }
+      };
+    });
   }
 
   async removeCredential(providerId: ProviderId): Promise<boolean> {
-    const existing = this.state[providerId];
-    if (!existing?.encryptedCredential) return false;
-    const { encryptedCredential: _encryptedCredential, lastTestedAt: _lastTestedAt, ...rest } = existing;
-    this.state[providerId] = {
-      ...rest,
-      connectionStatus: "untested"
-    };
-    await this.persist();
-    return true;
+    let removed = false;
+    await this.mutate((state) => {
+      const existing = state[providerId];
+      if (!existing?.encryptedCredential) return state;
+      removed = true;
+      const { encryptedCredential: _encryptedCredential, lastTestedAt: _lastTestedAt, ...rest } = existing;
+      return { ...state, [providerId]: { ...rest, connectionStatus: "untested" } };
+    });
+    return removed;
   }
 
   async updateModels(providerId: ProviderId, models: string[]): Promise<void> {
-    const existing = this.state[providerId] ?? { enabled: true, models: [] };
-    this.state[providerId] = {
-      ...existing,
-      models: [...new Set(models)].slice(0, 500),
-      connectionStatus: "connected",
-      lastTestedAt: new Date().toISOString()
-    };
-    await this.persist();
+    await this.mutate((state) => {
+      const existing = state[providerId] ?? { enabled: true, models: [] };
+      return {
+        ...state,
+        [providerId]: {
+          ...existing,
+          models: [...new Set(models)].slice(0, 500),
+          connectionStatus: "connected",
+          lastTestedAt: new Date().toISOString()
+        }
+      };
+    });
   }
 
   async recordConnectionTest(providerId: ProviderId, succeeded: boolean): Promise<void> {
-    const existing = this.state[providerId] ?? { enabled: true, models: [] };
-    this.state[providerId] = {
-      ...existing,
-      connectionStatus: succeeded ? "connected" : "failed",
-      lastTestedAt: new Date().toISOString()
-    };
-    await this.persist();
+    await this.mutate((state) => {
+      const existing = state[providerId] ?? { enabled: true, models: [] };
+      return {
+        ...state,
+        [providerId]: {
+          ...existing,
+          connectionStatus: succeeded ? "connected" : "failed",
+          lastTestedAt: new Date().toISOString()
+        }
+      };
+    });
   }
 
   private environmentCredential(providerId: ProviderId, runtime: {
@@ -228,8 +262,34 @@ export class ProviderRegistry {
     }
   }
 
-  private async persist(): Promise<void> {
-    await writeFile(this.filePath, JSON.stringify(this.state, null, 2), { encoding: "utf8", mode: 0o600 });
+  private mutate(change: (state: DiskState) => DiskState): Promise<void> {
+    const operation = this.mutationQueue.then(async () => {
+      const nextState = change(this.state);
+      await this.persist(nextState);
+      this.state = nextState;
+    });
+    this.mutationQueue = operation.catch(() => undefined);
+    return operation;
+  }
+
+  private async persist(state: DiskState): Promise<void> {
+    const temporaryPath = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
+    let replaced = false;
+    try {
+      await this.persistence.writeAndSync(temporaryPath, JSON.stringify(state, null, 2));
+      await this.persistence.replace(temporaryPath, this.filePath);
+      replaced = true;
+    } catch (error) {
+      throw new Error("Provider settings could not be saved safely.", { cause: error });
+    } finally {
+      if (!replaced) {
+        try {
+          await this.persistence.remove(temporaryPath);
+        } catch {
+          // The temporary file may not have been created or may already be gone.
+        }
+      }
+    }
   }
 }
 
