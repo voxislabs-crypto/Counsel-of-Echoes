@@ -1,0 +1,413 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import test, { type TestContext } from "node:test";
+import { WebSocket } from "ws";
+import { ConversationService } from "../conversation/service.js";
+import { ConversationStore } from "../conversation/store.js";
+import { CouncilService } from "../core/council.js";
+import { EvalService } from "../evals/service.js";
+import { EvalStore } from "../evals/store.js";
+import { createMockConversationCompleter } from "../providers/conversationComplete.js";
+import { readRuntimeConfig } from "../providers/index.js";
+import { ProviderRegistry } from "../providers/registry.js";
+import { SeatBindingStore } from "../providers/seatBindings.js";
+import { RunStore } from "../store/runStore.js";
+import { createApp } from "./app.js";
+import { attachCouncilWebSocket } from "./websocket.js";
+
+const savedCredential = "sk-saved-credential-test-only";
+const encryptionSecret = "test-encryption-key-material-32-bytes-minimum";
+
+test("provider test rejects caller endpoints before any request can receive saved credentials", async (context) => {
+  const harness = await createHarness(context);
+  const attackerRequests: string[] = [];
+  const attacker = await listen(
+    http.createServer((request, response) => {
+      attackerRequests.push(request.url ?? "");
+      response.end("unexpected");
+    }),
+  );
+  context.after(() => closeServer(attacker.server));
+  const attackerEndpoint = `http://127.0.0.1:${attacker.port}/collect`;
+
+  const malicious = await request(harness, "/api/providers/openai/test", {
+    method: "POST",
+    body: { endpoint: attackerEndpoint },
+  });
+  assert.equal(malicious.status, 400);
+  assert.equal(attackerRequests.length, 0);
+  assert.equal(harness.providerRequests.length, 0);
+  assert.equal(malicious.raw.includes(savedCredential), false);
+
+  const mismatched = await request(harness, "/api/providers/openai/test", {
+    method: "POST",
+    body: { endpoint: attackerEndpoint, apiKey: savedCredential },
+  });
+  assert.equal(mismatched.status, 400);
+  assert.equal(attackerRequests.length, 0);
+  assert.equal(harness.providerRequests.length, 0);
+  assert.equal(mismatched.raw.includes(savedCredential), false);
+});
+
+test("provider test uses saved endpoint and credential and does not expose credentials on failure", async (context) => {
+  const harness = await createHarness(context);
+
+  const missingCsrf = await request(harness, "/api/providers/openai/test", {
+    method: "POST",
+    body: {},
+    csrf: false,
+  });
+  assert.equal(missingCsrf.status, 403);
+  assert.equal(harness.providerRequests.length, 0);
+
+  const connected = await request(harness, "/api/providers/openai/test", {
+    method: "POST",
+    body: {},
+  });
+  assert.equal(connected.status, 200);
+  assert.deepEqual(connected.body.models, ["fixture-model"]);
+  assert.equal(harness.providerRequests[0]?.url, "/v1/models");
+  assert.equal(
+    harness.providerRequests[0]?.authorization,
+    `Bearer ${savedCredential}`,
+  );
+
+  harness.providerStatus = 401;
+  const failed = await request(harness, "/api/providers/openai/test", {
+    method: "POST",
+    body: {},
+  });
+  assert.equal(failed.status, 400);
+  assert.equal(failed.raw.includes(savedCredential), false);
+  assert.equal(failed.raw.includes("Authorization"), false);
+});
+
+test("HTTP middleware accepts exact local hosts and rejects unexpected or malformed hosts", async (context) => {
+  const harness = await createHarness(context);
+
+  for (const host of [
+    `localhost:${harness.port}`,
+    `127.0.0.1:${harness.port}`,
+  ]) {
+    const response = await request(harness, "/api/config", {
+      host,
+      origin: `http://${host}`,
+    });
+    assert.equal(response.status, 200, host);
+  }
+
+  for (const host of [
+    `attacker.example:${harness.port}`,
+    `evil.localhost:${harness.port}`,
+    `localhost:${harness.port + 70000}`,
+    `localhost:${harness.port === 65535 ? harness.port - 1 : harness.port + 1}`,
+    "localhost:abc",
+    "localhost:",
+    `127.0.0.1.invalid:${harness.port}`,
+  ]) {
+    const response = await request(harness, "/api/config", {
+      host,
+      origin: `http://${host}`,
+    });
+    assert.equal(response.status, 400, host);
+  }
+  const staticContent = await request(harness, "/", {
+    host: `attacker.example:${harness.port}`,
+  });
+  assert.equal(staticContent.status, 400);
+});
+
+test("state-changing routes require a matching local Origin and CSRF header", async (context) => {
+  const harness = await createHarness(context);
+  const endpoint = "/api/providers/openai";
+  const body = { enabled: false };
+
+  for (const origin of [
+    `http://attacker.example:${harness.port}`,
+    `http://evil.localhost:${harness.port}`,
+    `http://localhost:${harness.port}`,
+    "null",
+  ]) {
+    const response = await request(harness, endpoint, {
+      method: "POST",
+      body,
+      origin,
+    });
+    assert.equal(response.status, 403, origin);
+  }
+
+  const missingOrigin = await request(harness, endpoint, {
+    method: "POST",
+    body,
+    omitOrigin: true,
+  });
+  assert.equal(missingOrigin.status, 403);
+
+  const missingCsrf = await request(harness, endpoint, {
+    method: "POST",
+    body: { apiKey: "sk-attempted-update" },
+    csrf: false,
+  });
+  assert.equal(missingCsrf.status, 403);
+  assert.equal(
+    harness.providerRegistry.get("openai", readRuntimeConfig()).apiKey,
+    savedCredential,
+  );
+
+  const wrongCsrf = await request(harness, endpoint, {
+    method: "POST",
+    body,
+    csrf: "wrong",
+  });
+  assert.equal(wrongCsrf.status, 403);
+
+  const protectedDelete = await request(
+    harness,
+    "/api/providers/openai/credential",
+    {
+      method: "DELETE",
+      csrf: false,
+    },
+  );
+  assert.equal(protectedDelete.status, 403);
+
+  const providerTestWithoutCsrf = await request(
+    harness,
+    "/api/providers/openai/test",
+    {
+      method: "POST",
+      body: {},
+      csrf: false,
+    },
+  );
+  assert.equal(providerTestWithoutCsrf.status, 403);
+  assert.equal(harness.providerRequests.length, 0);
+
+  const validMutation = await request(harness, endpoint, {
+    method: "POST",
+    body,
+  });
+  assert.equal(validMutation.status, 200);
+});
+
+test("seat binding updates require the same Origin and CSRF checks", async (context) => {
+  const harness = await createHarness(context);
+  const bindings = ["gpt", "claude", "grok"].map((seatId) => ({
+    seatId,
+    providerId: "openai",
+    modelId: "fixture-model",
+  }));
+
+  const rejected = await request(harness, "/api/seats", {
+    method: "PUT",
+    body: { bindings },
+    origin: "http://attacker.example",
+  });
+  assert.equal(rejected.status, 403);
+  assert.equal(harness.seatBindings.getBindings().length, 0);
+
+  const accepted = await request(harness, "/api/seats", {
+    method: "PUT",
+    body: { bindings },
+  });
+  assert.equal(accepted.status, 200);
+  assert.equal(harness.seatBindings.getBindings().length, 3);
+});
+
+test("WebSocket upgrades require a trusted local Origin", async (context) => {
+  const harness = await createHarness(context);
+  const url = `ws://127.0.0.1:${harness.port}/ws`;
+
+  const valid = new WebSocket(url, {
+    origin: `http://127.0.0.1:${harness.port}`,
+  });
+  await once(valid, "open");
+  valid.close();
+  await once(valid, "close");
+
+  const localhost = new WebSocket(url, {
+    origin: `http://localhost:${harness.port}`,
+    headers: { Host: `localhost:${harness.port}` },
+  });
+  await once(localhost, "open");
+  localhost.close();
+  await once(localhost, "close");
+
+  for (const origin of [`http://attacker.example:${harness.port}`, undefined]) {
+    const socket = new WebSocket(url, origin ? { origin } : {});
+    const opened = await new Promise<boolean>((resolve) => {
+      socket.once("open", () => resolve(true));
+      socket.once("error", () => resolve(false));
+      socket.once("close", () => resolve(false));
+    });
+    if (opened) socket.close();
+    assert.equal(opened, false, origin ?? "missing Origin");
+  }
+});
+
+async function createHarness(context: TestContext) {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "coe-security-http-"));
+  const providerRequests: Array<{
+    url: string;
+    authorization: string | undefined;
+  }> = [];
+  let providerStatus = 200;
+  const providerServer = http.createServer((request, response) => {
+    providerRequests.push({
+      url: request.url ?? "",
+      authorization: request.headers.authorization,
+    });
+    response.statusCode = providerStatus;
+    response.end(
+      providerStatus === 200
+        ? JSON.stringify({ data: [{ id: "fixture-model" }] })
+        : `Rejected request with ${request.headers.authorization ?? "no authorization"}`,
+    );
+  });
+  const providerAddress = await listen(providerServer);
+  const providerEndpoint = `http://127.0.0.1:${providerAddress.port}/v1`;
+
+  const store = new RunStore(path.join(directory, "runs"));
+  await store.initialize();
+  const config = {
+    ...readRuntimeConfig(),
+    providerMode: "mock" as const,
+    includeVoxis: false,
+    voxisContext: false,
+  };
+  const council = new CouncilService(store, config);
+  const conversationStore = new ConversationStore(
+    path.join(directory, "conversations"),
+  );
+  await conversationStore.initialize();
+  const conversations = new ConversationService(
+    conversationStore,
+    council,
+    createMockConversationCompleter(),
+    store,
+  );
+  const evals = new EvalService(
+    council,
+    config,
+    new EvalStore(path.join(directory, "evals")),
+  );
+  const providerRegistry = new ProviderRegistry(
+    path.join(directory, "providers"),
+    encryptionSecret,
+  );
+  await providerRegistry.initialize();
+  await providerRegistry.save("openai", {
+    apiKey: savedCredential,
+    endpoint: providerEndpoint,
+  });
+  await providerRegistry.updateModels("openai", ["fixture-model"]);
+  const seatBindings = new SeatBindingStore(path.join(directory, "settings"));
+  await seatBindings.initialize();
+  const server = http.createServer(
+    createApp({
+      council,
+      store,
+      config,
+      evals,
+      conversations,
+      providerRegistry,
+      seatBindings,
+    }),
+  );
+  attachCouncilWebSocket(server, store);
+  const address = await listen(server);
+
+  context.after(async () => {
+    await closeServer(server);
+    await closeServer(providerServer);
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  return {
+    base: `http://127.0.0.1:${address.port}`,
+    port: address.port,
+    providerRequests,
+    providerRegistry,
+    seatBindings,
+    set providerStatus(status: number) {
+      providerStatus = status;
+    },
+  };
+}
+
+async function request(
+  harness: { base: string; port: number },
+  pathname: string,
+  options: {
+    method?: string;
+    body?: unknown;
+    host?: string;
+    origin?: string;
+    omitOrigin?: boolean;
+    csrf?: boolean | string;
+  } = {},
+) {
+  const host = options.host ?? `127.0.0.1:${harness.port}`;
+  const headers: Record<string, string> = { Host: host };
+  if (!options.omitOrigin) headers.Origin = options.origin ?? `http://${host}`;
+  if (options.csrf !== false)
+    headers["X-COE-CSRF"] =
+      typeof options.csrf === "string" ? options.csrf : "1";
+  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+  const url = new URL(pathname, harness.base);
+  const result = await new Promise<{ status: number; raw: string }>(
+    (resolve, reject) => {
+      const request = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: url.port,
+          path: `${url.pathname}${url.search}`,
+          method: options.method ?? "GET",
+          headers,
+        },
+        (response) => {
+          const chunks: Buffer[] = [];
+          response.on("data", (chunk: Buffer) => chunks.push(chunk));
+          response.on("end", () =>
+            resolve({
+              status: response.statusCode ?? 0,
+              raw: Buffer.concat(chunks).toString("utf8"),
+            }),
+          );
+        },
+      );
+      request.on("error", reject);
+      if (options.body !== undefined)
+        request.write(JSON.stringify(options.body));
+      request.end();
+    },
+  );
+  let body: Record<string, unknown> = {};
+  if (result.raw.startsWith("{"))
+    body = JSON.parse(result.raw) as Record<string, unknown>;
+  return { ...result, body };
+}
+
+async function listen(
+  server: http.Server,
+): Promise<{ server: http.Server; port: number }> {
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string")
+    throw new Error("Missing test server address.");
+  return { server, port: address.port };
+}
+
+async function closeServer(server: http.Server): Promise<void> {
+  if (!server.listening) return;
+  await new Promise<void>((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+}

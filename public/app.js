@@ -156,7 +156,8 @@ runForm.addEventListener("submit", async (event) => {
   const response = await fetch("/api/runs", {
     method: "POST",
     headers: {
-      "Content-Type": "application/json"
+      "Content-Type": "application/json",
+      "X-COE-CSRF": "1"
     },
     body: JSON.stringify({ question, context, ...(mode ? { mode } : {}), lens, research, critiqueRounds })
   });
@@ -590,7 +591,7 @@ async function saveBlindScores(evalId, caseId, data) {
   });
   const response = await fetch(`/api/evals/${evalId}/reviews`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-COE-CSRF": "1" },
     body: JSON.stringify({ caseId, scores, note: String(data.get("note") ?? "") })
   });
   if (!response.ok) {
@@ -688,16 +689,17 @@ function renderProviderCards() {
 
     const providerEndpoint = () => endpoint?.value.trim() || provider.endpoint;
     testButton.addEventListener("click", async () => {
+      if ((endpoint && providerEndpoint() !== provider.endpoint) || apiKey?.value.trim()) {
+        result.textContent = "Save endpoint and API key changes before testing.";
+        return;
+      }
       testButton.disabled = true;
       result.textContent = "Testing connection...";
       try {
         const response = await fetch(`/api/providers/${provider.providerId}/test`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ...(apiKey?.value ? { apiKey: apiKey.value } : {}),
-            ...(endpoint ? { endpoint: providerEndpoint() } : {})
-          })
+          headers: { "Content-Type": "application/json", "X-COE-CSRF": "1" },
+          body: JSON.stringify({})
         });
         const body = await response.json();
         if (!response.ok) throw new Error(body.message ?? "Connection test failed.");
@@ -720,7 +722,7 @@ function renderProviderCards() {
       try {
         const response = await fetch(`/api/providers/${provider.providerId}`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "X-COE-CSRF": "1" },
           body: JSON.stringify({
             ...(apiKey?.value ? { apiKey: apiKey.value } : {}),
             ...(endpoint ? { endpoint: providerEndpoint() } : {}),
@@ -829,7 +831,7 @@ saveSeatSettings?.addEventListener("click", async () => {
   try {
     const response = await fetch("/api/seats", {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-COE-CSRF": "1" },
       body: JSON.stringify({ bindings })
     });
     const body = await response.json();

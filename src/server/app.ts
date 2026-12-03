@@ -13,6 +13,7 @@ import {
   ConversationPersistError,
   type ConversationService
 } from "../conversation/service.js";
+import { isAllowedLocalHost, isAllowedLocalOrigin } from "./security.js";
 
 type AppDependencies = {
   council: CouncilService;
@@ -27,6 +28,22 @@ type AppDependencies = {
 export function createApp({ council, store, config, evals, conversations, providerRegistry, seatBindings }: AppDependencies) {
   const app = express();
   const publicDir = path.resolve(process.cwd(), "public");
+
+  app.use((request, response, next) => {
+    const applicationPort = request.socket.localPort;
+    if (!isAllowedLocalHost(request.headers.host, applicationPort)) {
+      response.status(400).json({ message: "Invalid local Host header." });
+      return;
+    }
+    if (request.path.startsWith("/api") && ["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) {
+      if (!isAllowedLocalOrigin(request.headers.origin, request.headers.host, applicationPort)
+        || request.headers["x-coe-csrf"] !== "1") {
+        response.status(403).json({ message: "A trusted local Origin and CSRF header are required." });
+        return;
+      }
+    }
+    next();
+  });
 
   app.use(express.json({ limit: "1mb" }));
   app.use(express.static(publicDir));
@@ -85,12 +102,13 @@ export function createApp({ council, store, config, evals, conversations, provid
       response.status(providerId ? 503 : 400).json({ message: providerId ? "Provider settings are unavailable." : "Unknown provider." });
       return;
     }
+    if (Object.hasOwn(request.body ?? {}, "endpoint") || Object.hasOwn(request.body ?? {}, "apiKey")) {
+      response.status(400).json({ message: "Save provider settings before testing the connection." });
+      return;
+    }
     try {
       const current = providerRegistry.get(providerId, config);
-      const endpoint = typeof request.body?.endpoint === "string" ? request.body.endpoint : current.endpoint;
-      const apiKey = typeof request.body?.apiKey === "string" && request.body.apiKey.trim()
-        ? request.body.apiKey.trim()
-        : current.apiKey;
+      const { endpoint, apiKey } = current;
       if (providerId !== "ollama" && !apiKey) {
         response.status(400).json({ message: "Enter an API key before testing this provider." });
         return;
@@ -110,7 +128,7 @@ export function createApp({ council, store, config, evals, conversations, provid
         response.status(500).json({ message: "The test result could not be saved." });
         return;
       }
-      response.status(400).json({ message: errorMessage(error, "Provider connection test failed.") });
+      response.status(400).json({ message: "Provider connection test failed. Check the saved endpoint and credentials." });
     }
   });
 

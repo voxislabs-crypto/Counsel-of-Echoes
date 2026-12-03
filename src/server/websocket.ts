@@ -1,6 +1,7 @@
 import type { Server } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import { RunStore } from "../store/runStore.js";
+import { isAllowedLocalHost, isAllowedLocalOrigin } from "./security.js";
 
 type ClientState = {
   socket: WebSocket;
@@ -12,7 +13,9 @@ export function attachCouncilWebSocket(server: Server, store: RunStore) {
   const clients = new Set<ClientState>();
 
   server.on("upgrade", (request, socket, head) => {
-    if (!request.url?.startsWith("/ws")) {
+    if (!request.url?.startsWith("/ws")
+      || !isAllowedLocalHost(request.headers.host, request.socket.localPort)
+      || !isAllowedLocalOrigin(request.headers.origin, request.headers.host, request.socket.localPort)) {
       socket.destroy();
       return;
     }

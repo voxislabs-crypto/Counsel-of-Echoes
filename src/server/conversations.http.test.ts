@@ -127,9 +127,16 @@ function turnStatus(body: Record<string, unknown>): string {
 }
 
 async function request(base: string, pathname: string, init: { method?: string; body?: unknown } = {}) {
+  const method = init.method ?? "GET";
+  const headers: Record<string, string> = {};
+  if (init.body) headers["Content-Type"] = "application/json";
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+    headers.Origin = new URL(base).origin;
+    headers["X-COE-CSRF"] = "1";
+  }
   const response = await fetch(`${base}${pathname}`, {
-    method: init.method ?? "GET",
-    headers: init.body ? { "Content-Type": "application/json" } : undefined,
+    method,
+    headers,
     body: init.body ? JSON.stringify(init.body) : undefined
   });
   const raw = await response.text();

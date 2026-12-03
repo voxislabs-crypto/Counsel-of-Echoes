@@ -123,7 +123,7 @@ export function mountConversation({ openRun, providerMode }) {
   async function createConversation() {
     const response = await fetch("/api/conversations", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-COE-CSRF": "1" },
       body: "{}"
     });
     const body = await response.json();
@@ -156,7 +156,7 @@ export function mountConversation({ openRun, providerMode }) {
       if (!conversationId) {
         const created = await fetch("/api/conversations", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "X-COE-CSRF": "1" },
           body: "{}"
         });
         const createdBody = await created.json();
@@ -168,7 +168,7 @@ export function mountConversation({ openRun, providerMode }) {
 
       const response = await fetch(`/api/conversations/${conversationId}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-COE-CSRF": "1" },
         body: JSON.stringify({ text: draft, mode: mode?.value || "mock" })
       });
       const body = await response.json();
