@@ -62,9 +62,12 @@ export class ProviderRegistry {
     try {
       const content = await readFile(this.filePath, "utf8");
       this.state = JSON.parse(content) as DiskState;
-      if (Object.values(this.state).some((item) => item?.encryptedCredential) && !this.encryptionKey) {
+      const encryptedCredentials = Object.values(this.state)
+        .flatMap((item) => item?.encryptedCredential ? [item.encryptedCredential] : []);
+      if (encryptedCredentials.length && !this.encryptionKey) {
         throw new Error("COE_CREDENTIAL_ENCRYPTION_KEY is required to read saved provider credentials.");
       }
+      for (const credential of encryptedCredentials) this.decrypt(credential);
     } catch (error) {
       if (isMissingFile(error)) return;
       throw error;
@@ -118,25 +121,48 @@ export class ProviderRegistry {
     };
   }
 
-  async save(providerId: ProviderId, input: { apiKey?: string; endpoint?: string; enabled?: boolean }): Promise<void> {
+  async save(providerId: ProviderId, input: {
+    apiKey?: string;
+    endpoint?: string;
+    enabled?: boolean;
+    confirmEndpointChange?: boolean;
+  }): Promise<void> {
     const existing = this.state[providerId] ?? { enabled: true, models: [] };
     const apiKey = input.apiKey?.trim();
     if (apiKey && providerId !== "ollama" && !this.encryptionKey) {
       throw new Error("Set COE_CREDENTIAL_ENCRYPTION_KEY before saving API keys.");
     }
     const endpoint = input.endpoint === undefined ? existing.endpoint : validateEndpoint(input.endpoint);
-    const changed = Boolean(apiKey) || (input.endpoint !== undefined && endpoint !== existing.endpoint);
+    const effectiveEndpoint = existing.endpoint ?? DEFAULT_ENDPOINTS[providerId];
+    const endpointChanged = endpoint !== undefined && endpoint !== effectiveEndpoint;
+    if (endpointChanged && existing.encryptedCredential && !apiKey && input.confirmEndpointChange !== true) {
+      throw new Error("Re-enter the provider API key or explicitly confirm the endpoint change.");
+    }
+    const credentialChanged = Boolean(apiKey);
+    const changed = credentialChanged || endpointChanged;
     this.state[providerId] = {
       enabled: input.enabled ?? existing.enabled,
       ...(endpoint ? { endpoint } : {}),
       ...(apiKey
         ? { encryptedCredential: this.encrypt(apiKey) }
         : existing.encryptedCredential ? { encryptedCredential: existing.encryptedCredential } : {}),
-      models: existing.models,
+      models: endpointChanged ? [] : existing.models,
       connectionStatus: changed ? "untested" : existing.connectionStatus,
       ...(changed ? {} : existing.lastTestedAt ? { lastTestedAt: existing.lastTestedAt } : {})
     };
     await this.persist();
+  }
+
+  async removeCredential(providerId: ProviderId): Promise<boolean> {
+    const existing = this.state[providerId];
+    if (!existing?.encryptedCredential) return false;
+    const { encryptedCredential: _encryptedCredential, lastTestedAt: _lastTestedAt, ...rest } = existing;
+    this.state[providerId] = {
+      ...rest,
+      connectionStatus: "untested"
+    };
+    await this.persist();
+    return true;
   }
 
   async updateModels(providerId: ProviderId, models: string[]): Promise<void> {

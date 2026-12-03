@@ -43,6 +43,10 @@ test("provider test rejects caller endpoints before any request can receive save
   assert.equal(attackerRequests.length, 0);
   assert.equal(harness.providerRequests.length, 0);
   assert.equal(malicious.raw.includes(savedCredential), false);
+  assert.equal(
+    harness.providerRegistry.list(runtimeConfig()).find((item) => item.providerId === "openai")?.connectionStatus,
+    "connected",
+  );
 
   const mismatched = await request(harness, "/api/providers/openai/test", {
     method: "POST",
@@ -52,6 +56,17 @@ test("provider test rejects caller endpoints before any request can receive save
   assert.equal(attackerRequests.length, 0);
   assert.equal(harness.providerRequests.length, 0);
   assert.equal(mismatched.raw.includes(savedCredential), false);
+
+  const unsavedCredential = await request(harness, "/api/providers/openai/test", {
+    method: "POST",
+    body: { apiKey: "sk-unsaved-test-key" },
+  });
+  assert.equal(unsavedCredential.status, 400);
+  assert.equal(harness.providerRequests.length, 0);
+  assert.equal(
+    harness.providerRegistry.list(runtimeConfig()).find((item) => item.providerId === "openai")?.connectionStatus,
+    "connected",
+  );
 });
 
 test("provider test uses saved endpoint and credential and does not expose credentials on failure", async (context) => {
@@ -85,6 +100,79 @@ test("provider test uses saved endpoint and credential and does not expose crede
   assert.equal(failed.status, 400);
   assert.equal(failed.raw.includes(savedCredential), false);
   assert.equal(failed.raw.includes("Authorization"), false);
+  const saved = harness.providerRegistry.list(runtimeConfig()).find((item) => item.providerId === "openai");
+  assert.equal(saved?.connectionStatus, "failed");
+  assert.deepEqual(saved?.models, ["fixture-model"]);
+  assert.equal(harness.providerRegistry.get("openai", runtimeConfig()).endpoint, harness.providerEndpoint);
+  assert.equal(harness.providerRegistry.get("openai", runtimeConfig()).apiKey, savedCredential);
+});
+
+test("credential lifecycle routes replace and explicitly remove saved credentials", async (context) => {
+  const harness = await createHarness(context);
+
+  const replaced = await request(harness, "/api/providers/openai", {
+    method: "POST",
+    body: { apiKey: "sk-replaced-route-key" },
+  });
+  assert.equal(replaced.status, 200);
+  assert.equal(harness.providerRegistry.get("openai", runtimeConfig()).apiKey, "sk-replaced-route-key");
+
+  const removed = await request(harness, "/api/providers/openai/credential", {
+    method: "DELETE",
+  });
+  assert.equal(removed.status, 200);
+  assert.equal(harness.providerRegistry.get("openai", runtimeConfig()).apiKey, undefined);
+  const provider = harness.providerRegistry.list(runtimeConfig()).find((item) => item.providerId === "openai");
+  assert.equal(provider?.endpoint, harness.providerEndpoint);
+  assert.equal(provider?.connectionStatus, "untested");
+});
+
+test("endpoint route changes require confirmation and preserve the saved credential", async (context) => {
+  const harness = await createHarness(context);
+  const endpoint = "https://confirmed.provider.test/v1";
+  const originalModels = harness.providerRegistry.list(runtimeConfig()).find((item) => item.providerId === "openai")?.models;
+
+  const rejected = await request(harness, "/api/providers/openai", {
+    method: "POST",
+    body: { endpoint },
+  });
+  assert.equal(rejected.status, 400);
+  assert.equal(harness.providerRegistry.get("openai", runtimeConfig()).endpoint, harness.providerEndpoint);
+  assert.equal(harness.providerRegistry.get("openai", runtimeConfig()).apiKey, savedCredential);
+
+  const confirmed = await request(harness, "/api/providers/openai", {
+    method: "POST",
+    body: { endpoint, confirmEndpointChange: true },
+  });
+  assert.equal(confirmed.status, 200);
+  assert.equal(harness.providerRegistry.get("openai", runtimeConfig()).endpoint, endpoint);
+  assert.equal(harness.providerRegistry.get("openai", runtimeConfig()).apiKey, savedCredential);
+  const provider = harness.providerRegistry.list(runtimeConfig()).find((item) => item.providerId === "openai");
+  assert.equal(provider?.connectionStatus, "untested");
+  assert.notDeepEqual(provider?.models, originalModels);
+});
+
+test("environment-backed endpoint changes require explicit confirmation", async (context) => {
+  const harness = await createHarness(context, { openAiKey: "env-route-test-key" });
+  await harness.providerRegistry.removeCredential("openai");
+  const endpoint = "https://environment.provider.test/v1";
+
+  const rejected = await request(harness, "/api/providers/openai", {
+    method: "POST",
+    body: { endpoint },
+  });
+  assert.equal(rejected.status, 400);
+  assert.equal(harness.providerRegistry.get("openai", harness.runtime).endpoint, harness.providerEndpoint);
+  assert.equal(harness.providerRegistry.get("openai", harness.runtime).apiKey, "env-route-test-key");
+
+  const confirmed = await request(harness, "/api/providers/openai", {
+    method: "POST",
+    body: { endpoint, confirmEndpointChange: true },
+  });
+  assert.equal(confirmed.status, 200);
+  assert.equal(harness.providerRegistry.get("openai", harness.runtime).endpoint, endpoint);
+  assert.equal(harness.providerRegistry.get("openai", harness.runtime).apiKey, "env-route-test-key");
+  assert.equal(confirmed.raw.includes("env-route-test-key"), false);
 });
 
 test("HTTP middleware accepts exact local hosts and rejects unexpected or malformed hosts", async (context) => {
@@ -291,7 +379,22 @@ test("WebSocket upgrades require a trusted local Origin", async (context) => {
   }
 });
 
-async function createHarness(context: TestContext) {
+function runtimeConfig() {
+  return {
+    openAiKey: undefined,
+    anthropicKey: undefined,
+    xAiKey: undefined,
+    ollamaUrl: "http://localhost:11434",
+    openAiModel: "gpt-default",
+    anthropicModel: "claude-default",
+    xAiModel: "grok-default",
+  };
+}
+
+async function createHarness(
+  context: TestContext,
+  configOverrides: Partial<ReturnType<typeof readRuntimeConfig>> = {},
+) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "coe-security-http-"));
   const providerRequests: Array<{
     url: string;
@@ -315,8 +418,10 @@ async function createHarness(context: TestContext) {
 
   const store = new RunStore(path.join(directory, "runs"));
   await store.initialize();
+  const runtime = readRuntimeConfig();
   const config = {
-    ...readRuntimeConfig(),
+    ...runtime,
+    ...configOverrides,
     providerMode: "mock" as const,
     includeVoxis: false,
     voxisContext: false,
@@ -374,6 +479,8 @@ async function createHarness(context: TestContext) {
     port: address.port,
     providerRequests,
     providerRegistry,
+    providerEndpoint,
+    runtime: config,
     seatBindings,
     set providerStatus(status: number) {
       providerStatus = status;

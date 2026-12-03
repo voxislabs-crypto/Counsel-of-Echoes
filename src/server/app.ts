@@ -134,6 +134,7 @@ export function createApp({
       typeof request.body?.enabled === "boolean"
         ? request.body.enabled
         : undefined;
+    const confirmEndpointChange = request.body?.confirmEndpointChange === true;
     if (
       providerId !== "ollama" &&
       apiKey !== undefined &&
@@ -150,11 +151,26 @@ export function createApp({
       response.status(400).json({ message: "An Ollama endpoint is required." });
       return;
     }
+    const current = providerRegistry
+      .list(config)
+      .find((item) => item.providerId === providerId);
+    if (
+      endpoint !== undefined &&
+      current?.credentialSource === "environment" &&
+      endpoint !== current.endpoint &&
+      !confirmEndpointChange
+    ) {
+      response.status(400).json({
+        message: "Confirm that the environment credential may be used with the new endpoint.",
+      });
+      return;
+    }
     try {
       await providerRegistry.save(providerId, {
         ...(apiKey !== undefined ? { apiKey } : {}),
         ...(endpoint !== undefined ? { endpoint } : {}),
         ...(enabled !== undefined ? { enabled } : {}),
+        ...(confirmEndpointChange ? { confirmEndpointChange } : {}),
       });
       response.json({
         provider: providerRegistry
@@ -167,6 +183,24 @@ export function createApp({
         .json({
           message: errorMessage(error, "Provider settings could not be saved."),
         });
+    }
+  });
+
+  app.delete("/api/providers/:providerId/credential", async (request, response) => {
+    const providerId = readProviderId(request.params.providerId);
+    if (!providerRegistry || !providerId) {
+      response.status(providerId ? 503 : 400).json({ message: providerId ? "Provider settings are unavailable." : "Unknown provider." });
+      return;
+    }
+    if (providerId === "ollama") {
+      response.status(400).json({ message: "Ollama does not use a saved API credential." });
+      return;
+    }
+    try {
+      await providerRegistry.removeCredential(providerId);
+      response.json({ provider: providerRegistry.list(config).find((item) => item.providerId === providerId) });
+    } catch {
+      response.status(500).json({ message: "The saved provider credential could not be removed." });
     }
   });
 

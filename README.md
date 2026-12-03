@@ -47,7 +47,9 @@ Provider credentials are encrypted with AES-256-GCM in `data/providers/registry.
 
 The app binds to `127.0.0.1` and is a single-user local-only application; it does not provide authentication. Every HTTP request must use the exact `localhost` or `127.0.0.1` Host and the actual application port. State-changing API requests additionally require a matching local HTTP Origin and the `X-COE-CSRF: 1` header. WebSocket handshakes require a matching local Origin and Host. Missing, `null`, mismatched, and non-local browser origins are rejected for state-changing API requests and WebSocket handshakes; the app does not enable CORS. These checks do not make exposing the app through a network proxy safe. Do not expose it beyond the local machine without adding an appropriate authentication and proxy policy.
 
-Environment-based provider keys remain supported and are never returned by the settings API. Save a new endpoint or key before testing; unsaved values are not sent to providers.
+Environment-based provider keys remain supported and are never returned by the settings API. Save a new endpoint or key before testing; unsaved values are not sent to providers. A saved credential can be explicitly removed from Settings without deleting its endpoint configuration. Replacing an API key keeps the endpoint and resets its test status. Changing an endpoint with an existing saved key requires re-entering the key or explicitly confirming reuse; discovered models and test status are reset because they belong to the previous endpoint.
+
+The provider store format remains backward compatible and no key-rotation migration is performed. Startup now verifies that every encrypted credential can be decrypted and exits without modifying the store when the configured encryption key is missing or incorrect. Restore the original `COE_CREDENTIAL_ENCRYPTION_KEY` to recover existing credentials. If that key is permanently lost, credentials cannot be decrypted and must be removed from the local store and re-entered; do not overwrite the store hoping to recover them.
 
 ## Live Providers
 

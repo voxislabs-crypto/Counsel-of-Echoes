@@ -680,10 +680,15 @@ function renderProviderCards() {
     const saveButton = document.createElement("button");
     saveButton.type = "button";
     saveButton.textContent = "Save";
+    const removeButton = document.createElement("button");
+    removeButton.type = "button";
+    removeButton.className = "ghost-button";
+    removeButton.textContent = "Remove saved key";
     const result = document.createElement("p");
     result.className = "status-line";
     result.setAttribute("role", "status");
     controls.append(testButton, saveButton);
+    if (provider.credentialSource === "saved") controls.append(removeButton);
     card.append(modelsTitle, models, controls, result);
     providerCards?.append(card);
 
@@ -714,6 +719,25 @@ function renderProviderCards() {
         result.textContent = error instanceof Error ? error.message : "Connection test failed.";
       } finally {
         testButton.disabled = false;
+      }
+    });
+    removeButton.addEventListener("click", async () => {
+      if (!window.confirm("Remove the saved API key for this provider?")) return;
+      removeButton.disabled = true;
+      result.textContent = "Removing saved key...";
+      try {
+        const response = await fetch(`/api/providers/${provider.providerId}/credential`, {
+          method: "DELETE",
+          headers: { "X-COE-CSRF": "1" }
+        });
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.message ?? "Saved key could not be removed.");
+        result.textContent = "Saved key removed.";
+        await loadSettings();
+      } catch (error) {
+        result.textContent = error instanceof Error ? error.message : "Saved key could not be removed.";
+      } finally {
+        removeButton.disabled = false;
       }
     });
     saveButton.addEventListener("click", async () => {
