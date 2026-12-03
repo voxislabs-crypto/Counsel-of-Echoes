@@ -1,4 +1,5 @@
 import { mountConversation } from "./conversation.js";
+import { providerSaveRequest } from "./providerSettings.js";
 import { FAILED_COPY, initialSeatCard, reduceSeatCard, WAITING_COPY } from "./seatState.js";
 
 const state = {
@@ -638,18 +639,17 @@ function renderProviderCards() {
     enabledLabel.append(enabled, document.createTextNode("Enabled"));
     card.append(title, status, enabledLabel);
 
-    let endpoint;
-    if (provider.providerId === "ollama") {
-      endpoint = document.createElement("input");
-      endpoint.type = "url";
-      endpoint.value = provider.endpoint;
-      endpoint.setAttribute("aria-label", "Ollama endpoint");
-      endpoint.placeholder = "http://localhost:11434";
-      const endpointLabel = document.createElement("label");
-      endpointLabel.textContent = "Local endpoint";
-      endpointLabel.append(endpoint);
-      card.append(endpointLabel);
-    }
+    const endpoint = document.createElement("input");
+    endpoint.type = "url";
+    endpoint.value = provider.endpoint;
+    endpoint.setAttribute("aria-label", `${names[provider.providerId]} endpoint`);
+    endpoint.placeholder = provider.providerId === "ollama"
+      ? "http://localhost:11434"
+      : "https://provider.example/v1";
+    const endpointLabel = document.createElement("label");
+    endpointLabel.textContent = provider.providerId === "ollama" ? "Local endpoint" : "API endpoint";
+    endpointLabel.append(endpoint);
+    card.append(endpointLabel);
 
     let apiKey;
     if (provider.providerId !== "ollama") {
@@ -741,17 +741,26 @@ function renderProviderCards() {
       }
     });
     saveButton.addEventListener("click", async () => {
+      const body = providerSaveRequest({
+        provider,
+        endpoint: providerEndpoint(),
+        apiKey: apiKey?.value ?? "",
+        enabled: enabled.checked,
+        confirmEndpointReuse: () => window.confirm(
+          "Change this endpoint and reuse the configured API key? The existing model list will be reset."
+        )
+      });
+      if (!body) {
+        result.textContent = "Endpoint change canceled.";
+        return;
+      }
       saveButton.disabled = true;
       result.textContent = "Saving...";
       try {
         const response = await fetch(`/api/providers/${provider.providerId}`, {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-COE-CSRF": "1" },
-          body: JSON.stringify({
-            ...(apiKey?.value ? { apiKey: apiKey.value } : {}),
-            ...(endpoint ? { endpoint: providerEndpoint() } : {}),
-            enabled: enabled.checked
-          })
+          body: JSON.stringify(body)
         });
         const body = await response.json();
         if (!response.ok) throw new Error(body.message ?? "Provider settings could not be saved.");
