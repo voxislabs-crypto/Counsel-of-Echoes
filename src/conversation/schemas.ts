@@ -40,7 +40,7 @@ export const conversationMessageSchema = z.object({
     question: z.string().min(1).max(4000)
   }).optional(),
   route: z.object({
-    action: z.enum(["converse", "offer", "deliberate", "needs_question", "engineering"]),
+    action: z.enum(["converse", "offer", "deliberate", "needs_question", "research", "engineering"]),
     reason: z.string().min(1).max(300)
   }).optional(),
   engineering: z.object({
@@ -90,7 +90,9 @@ export const conversationEventTypeSchema = z.enum([
   "engineering.completed",
   "engineering.failed",
   "context.folded",
-  "context.trimmed"
+  "context.trimmed",
+  "research.gathered",
+  "research.unavailable"
 ]);
 
 export const conversationEventSchema = z.object({

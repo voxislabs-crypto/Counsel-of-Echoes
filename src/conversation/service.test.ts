@@ -6,9 +6,13 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { runRequestSchema } from "../core/schemas.js";
 import type { ConversationCompleter } from "../providers/conversationComplete.js";
+import type { ProviderMode } from "../providers/types.js";
+import type { EvidenceBundle } from "../research/schemas.js";
+import { renderEvidenceData } from "../research/service.js";
+import { buildSourceQuery } from "../research/searchText.js";
 import { RunStore } from "../store/runStore.js";
 import type { CompetenceDecision, CompetenceInput } from "./competence.js";
-import { offerSuffix } from "./deliberation.js";
+import { lookupClarifyCopy, offerSuffix } from "./deliberation.js";
 import { ForgeBridge } from "../forge/bridge.js";
 import { conversationMessageSchema, pendingDeliberationSchema } from "./schemas.js";
 import { ConversationPersistError, ConversationService, type DeliberationStarter } from "./service.js";
@@ -16,12 +20,26 @@ import { ConversationStore, writeAtomic } from "./store.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
+const stubBundle: EvidenceBundle = {
+  items: [{
+    id: "eve-1",
+    sourceUrl: "https://example.test/everest",
+    retrievedAt: "2026-01-01T00:00:00.000Z",
+    title: "Mount Everest",
+    excerpt: "The official height is 8848 metres.",
+    sourceKind: "fixture"
+  }],
+  query: "stub",
+  status: "ok"
+};
+
 type Harness = {
   dir: string;
   runs: RunStore;
   service: ConversationService;
   calls: unknown[];
   completions: Array<{ system: string; contents: string[] }>;
+  gathers: Array<{ query: string; mode: ProviderMode }>;
 };
 
 async function harness(options: {
@@ -30,6 +48,7 @@ async function harness(options: {
   competence?: (input: CompetenceInput) => CompetenceDecision;
   writer?: (target: string, contents: string) => Promise<void>;
   forge?: ForgeBridge | null;
+  gather?: (input: { query: string; mode: ProviderMode }) => Promise<EvidenceBundle>;
 } = {}): Promise<Harness> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "coe-thread-"));
   const runs = new RunStore(path.join(dir, "runs"));
@@ -38,6 +57,7 @@ async function harness(options: {
   await conversations.initialize();
   const calls: unknown[] = [];
   const completions: Array<{ system: string; contents: string[] }> = [];
+  const gathers: Array<{ query: string; mode: ProviderMode }> = [];
   const council: DeliberationStarter = {
     async startRun(input: unknown) {
       calls.push(input);
@@ -64,9 +84,13 @@ async function harness(options: {
   const service = new ConversationService(conversations, council, completer, runs, {
     recentLimit: options.recentLimit,
     competence: options.competence,
-    forge: options.forge
+    forge: options.forge,
+    gather: options.gather ?? (async (input) => {
+      gathers.push(input);
+      return { ...stubBundle, query: input.query };
+    })
   });
-  return { dir, runs, service, calls, completions };
+  return { dir, runs, service, calls, completions, gathers };
 }
 
 test("a conversation continues across turns without a council run", async () => {
@@ -482,31 +506,114 @@ test("an armed bridge runs a read-only audit and returns evidence", async () => 
   }
 });
 
-test("a factual height question is deferred research and stays ordinary talk", async () => {
-  const { dir, service, calls, completions } = await harness();
+test("a factual height question gathers once and answers on the conversation model", async () => {
+  const { dir, service, calls, completions, gathers } = await harness();
+  try {
+    const created = await service.create();
+    const text = "What is the official height of Mount Everest?";
+    const turn = await service.postMessage(created.conversationId, text, "ollama");
+    const decided = turn.conversation.events.find((event) => event.type === "route.decided");
+    assert.equal(decided?.payload.outcome, "research");
+    assert.equal("deferred" in (decided?.payload ?? {}), false);
+    const query = buildSourceQuery(text);
+    assert.equal(gathers.length, 1);
+    assert.equal(gathers[0]?.query, query);
+    assert.equal(gathers[0]?.query.length <= 300, true);
+    assert.equal(gathers[0]?.mode, "mock");
+    const gathered = turn.conversation.events.find((event) => event.type === "research.gathered");
+    assert.equal(gathered?.payload.status, "ok");
+    assert.equal(gathered?.payload.itemCount, 1);
+    assert.deepEqual(gathered?.payload.sourceKinds, ["fixture"]);
+    assert.equal(gathered?.payload.queryChars, query.length);
+    assert.equal(gathered?.payload.query, undefined);
+    assert.equal(gathered?.payload.title, undefined);
+    assert.equal(gathered?.payload.excerpt, undefined);
+    const message = turn.conversation.messages.at(-1);
+    assert.ok(message);
+    assert.equal(message.kind, "chat");
+    assert.equal(message.route?.action, "research");
+    conversationMessageSchema.parse(message);
+    assert.equal(completions.length, 1);
+    assert.ok(completions[0]?.system.endsWith(`\n\n${renderEvidenceData({ ...stubBundle, query })}`));
+    assert.equal(calls.length, 0);
+    assert.equal(turn.turn.status, "completed");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a thrown gatherer still completes and records research.unavailable", async () => {
+  const { dir, service, calls, completions } = await harness({
+    gather: async () => {
+      throw new Error(`lookup down ${"x".repeat(400)}`);
+    }
+  });
   try {
     const created = await service.create();
     const turn = await service.postMessage(
       created.conversationId,
       "What is the official height of Mount Everest?"
     );
-    const decided = turn.conversation.events.find((event) => event.type === "route.decided");
-    assert.equal(decided?.payload.outcome, "research");
-    assert.equal(decided?.payload.deferred, true);
+    const unavailable = turn.conversation.events.find((event) => event.type === "research.unavailable");
+    const messageText = String(unavailable?.payload.message ?? "");
+    assert.equal(messageText.length, 300);
+    assert.match(messageText, /^lookup down /);
     const message = turn.conversation.messages.at(-1);
-    assert.ok(message);
-    assert.equal(message.kind, "chat");
-    assert.equal(message.route?.action, "converse");
-    conversationMessageSchema.parse(message);
+    assert.equal(message?.kind, "chat");
+    assert.equal(message?.route?.action, "research");
+    assert.equal(turn.turn.status, "completed");
     assert.equal(completions.length, 1);
+    assert.doesNotMatch(completions[0]?.system ?? "", /Evidence bundle/);
+    assert.equal(calls.length, 0);
+    assert.equal(turn.conversation.events.some((event) => event.type === "research.gathered"), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a bare lookup asks what to search and does not gather", async () => {
+  const { dir, service, calls, completions, gathers } = await harness();
+  try {
+    for (const text of ["please look it up", "can you look this up?"]) {
+      const created = await service.create();
+      const turn = await service.postMessage(created.conversationId, text);
+      const message = turn.conversation.messages.at(-1);
+      assert.equal(message?.content, lookupClarifyCopy());
+      assert.equal(message?.kind, "chat");
+      assert.equal(message?.route?.action, "needs_question");
+      assert.equal(turn.conversation.pendingDeliberation, null);
+      assert.equal(turn.turn.status, "completed");
+    }
+    assert.equal(gathers.length, 0);
+    assert.equal(completions.length, 0);
     assert.equal(calls.length, 0);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("an authorized convene records research and starts the run without it", async () => {
-  const { dir, service, calls } = await harness();
+test("a code question does not gather", async () => {
+  const { dir, service, calls, gathers, completions } = await harness();
+  try {
+    const created = await service.create();
+    const turn = await service.postMessage(
+      created.conversationId,
+      "Where is the timeout set in conversationComplete?"
+    );
+    const decided = turn.conversation.events.find((event) => event.type === "route.decided");
+    assert.equal(decided?.payload.outcome, "respond");
+    assert.equal(gathers.length, 0);
+    assert.equal(calls.length, 0);
+    assert.equal(completions.length, 1);
+    assert.doesNotMatch(completions[0]?.system ?? "", /Evidence bundle/);
+    assert.equal(turn.conversation.messages.at(-1)?.route?.action, "converse");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("an authorized convene copies research onto the run and does not gather here", async () => {
+  const { dir, service, calls, gathers } = await harness();
   try {
     const created = await service.create();
     const turn = await service.postMessage(
@@ -517,14 +624,15 @@ test("an authorized convene records research and starts the run without it", asy
     assert.equal(decided?.payload.research, true);
     assert.equal(decided?.payload.deferred, undefined);
     assert.equal(calls.length, 1);
-    assert.equal((calls[0] as { research: boolean }).research, false);
+    assert.equal((calls[0] as { research: boolean }).research, true);
+    assert.equal(gathers.length, 0);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
 test("a plain convene records research false on the decision and the run", async () => {
-  const { dir, service, calls } = await harness();
+  const { dir, service, calls, gathers } = await harness();
   try {
     const created = await service.create();
     const turn = await service.postMessage(
@@ -536,13 +644,62 @@ test("a plain convene records research false on the decision and the run", async
     assert.equal(decided?.payload.deferred, undefined);
     assert.equal(calls.length, 1);
     assert.equal((calls[0] as { research: boolean }).research, false);
+
+    const height = await service.postMessage(
+      created.conversationId,
+      "Run the council on the height of Everest"
+    );
+    const heightDecision = height.conversation.events.filter((event) => event.type === "route.decided").at(-1);
+    assert.equal(heightDecision?.payload.research, false);
+    assert.equal(calls.length, 2);
+    assert.equal((calls[1] as { research: boolean }).research, false);
+    assert.equal(gathers.length, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a research offer accepts yes from the stored flag", async () => {
+  const { dir, service, calls, gathers } = await harness();
+  try {
+    const created = await service.create();
+    const offered = await service.postMessage(
+      created.conversationId,
+      "Should we decide between the queue and the log, and gather sources?"
+    );
+    assert.equal(offered.conversation.pendingDeliberation?.research, true);
+    assert.equal(calls.length, 0);
+    const accepted = await service.postMessage(created.conversationId, "yes");
+    assert.equal(calls.length, 1);
+    assert.equal((calls[0] as { research: boolean }).research, true);
+    assert.equal(gathers.length, 0);
+    assert.equal(accepted.conversation.pendingDeliberation, null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a plain offer accepts yes with research false", async () => {
+  const { dir, service, calls, gathers } = await harness();
+  try {
+    const created = await service.create();
+    const offered = await service.postMessage(
+      created.conversationId,
+      "Should we decide between the queue and the log, and what tradeoffs matter?"
+    );
+    assert.equal(offered.turn.status, "offered");
+    assert.equal(offered.conversation.pendingDeliberation?.research, false);
+    const accepted = await service.postMessage(created.conversationId, "yes");
+    assert.equal(calls.length, 1);
+    assert.equal((calls[0] as { research: boolean }).research, false);
+    assert.equal(gathers.length, 0);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
 test("a gather-sources offer stores research and a later lookup clears it", async () => {
-  const { dir, service, calls } = await harness();
+  const { dir, service, calls, gathers } = await harness();
   try {
     const created = await service.create();
     const offered = await service.postMessage(
@@ -556,6 +713,11 @@ test("a gather-sources offer stores research and a later lookup clears it", asyn
       "What is the official height of Mount Everest?"
     );
     assert.equal(next.conversation.pendingDeliberation, null);
+    assert.equal(calls.length, 0);
+    assert.equal(gathers.length, 1);
+    const later = await service.postMessage(created.conversationId, "yes");
+    assert.equal(later.conversation.pendingDeliberation, null);
+    assert.equal(calls.length, 0);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

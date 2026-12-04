@@ -26,11 +26,12 @@ export function assembleDeliberationInput(input: {
   summary: string;
   recent: ContextTurn[];
   mode?: ProviderMode;
+  research?: boolean;
 }): {
   question: string;
   context: string;
   mode?: ProviderMode;
-  research: false;
+  research: boolean;
   lens: "general";
 } {
   const question = input.question.trim().slice(0, 4000);
@@ -42,7 +43,7 @@ export function assembleDeliberationInput(input: {
     question,
     context: boundContext(input.summary, input.recent),
     ...(input.mode ? { mode: input.mode } : {}),
-    research: false,
+    research: input.research === true,
     lens: "general"
   };
 }
@@ -98,6 +99,10 @@ export function chamberOpenedCopy(question: string, runId: string): string {
 
 export function needsQuestionCopy(): string {
   return "Name the question the chamber should take up, or keep talking here. The council has not started a run.";
+}
+
+export function lookupClarifyCopy(): string {
+  return "Name what to look up. Nothing was searched, and the chamber has not started.";
 }
 
 export function offerSuffix(reason: string): string {

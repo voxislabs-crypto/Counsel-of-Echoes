@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { ConversationService } from "../conversation/service.js";
 import { ConversationStore } from "../conversation/store.js";
 import { EvalService } from "../evals/service.js";
@@ -315,6 +316,65 @@ test("a cancelled Voxis context load does not start proposals", async () => {
     assert.equal(record.error, "Run cancelled.");
     assert.equal(record.events.some((event) => event.type === "proposal.started"), false);
   } finally {
+    await started.close();
+  }
+});
+
+test("chamber POST starts one run from the checkbox and does not consult competence", async () => {
+  const started = await openCouncil();
+  const council = new CouncilService(started.store, lifecycleConfig());
+  const conversations = new ConversationStore(path.join(started.dir, "conversations"));
+  await conversations.initialize();
+  const service = new ConversationService(conversations, council, createMockConversationCompleter(), started.store);
+  const evals = new EvalService(council, lifecycleConfig(), new EvalStore(path.join(started.dir, "evals")));
+  const server = http.createServer(createApp({
+    council,
+    store: started.store,
+    config: lifecycleConfig(),
+    evals,
+    conversations: service
+  }));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = address && typeof address === "object" ? address.port : 0;
+  const base = `http://127.0.0.1:${port}`;
+  const cases = [
+    { question: "Where is the timeout set in conversationComplete?", research: false },
+    { question: "What is the official height of Mount Everest?", research: false },
+    { question: "Should we decide between the queue and the log, and what tradeoffs matter?", research: true },
+    { question: "please look it up", research: false }
+  ];
+  try {
+    const appSource = await readFile(fileURLToPath(new URL("../server/app.ts", import.meta.url)), "utf8");
+    assert.equal(appSource.includes("decideCompetence"), false);
+    for (const item of cases) {
+      const before = started.store.listRuns().length;
+      const accepted = await send(base, "/api/runs", {
+        body: {
+          question: item.question,
+          mode: "mock",
+          research: item.research
+        }
+      });
+      assert.equal(accepted.status, 202);
+      assert.equal(typeof accepted.body.runId, "string");
+      assert.match(String(accepted.body.runId), /^[0-9a-f-]{36}$/i);
+      assert.equal(accepted.body.conversation, undefined);
+      assert.equal(accepted.body.turn, undefined);
+      assert.equal(accepted.body.messages, undefined);
+      const runId = String(accepted.body.runId);
+      assert.equal(started.store.listRuns().length, before + 1);
+      const record = started.store.getRun(runId);
+      assert.equal(record?.request.research, item.research);
+      assert.equal(record?.events.filter((event) => event.type === "run.started").length, 1);
+      await waitFor(() => {
+        const status = started.store.getRun(runId)?.status;
+        return status === "completed" || status === "failed";
+      });
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     await started.close();
   }
 });

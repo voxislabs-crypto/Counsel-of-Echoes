@@ -15,6 +15,7 @@ import {
   assembleDeliberationInput,
   chamberOpenedCopy,
   classifyDeliberation,
+  lookupClarifyCopy,
   needsQuestionCopy,
   offerSuffix,
   type DeliberationRunView,
@@ -28,6 +29,9 @@ import {
 } from "./router.js";
 import { ForgeBridgeError, type EngineeringRecord, type EngineeringRequest, type ForgeBridge } from "../forge/bridge.js";
 import { decideEngineering, type EngineeringDecision } from "../forge/orchestration.js";
+import type { EvidenceBundle } from "../research/schemas.js";
+import { buildSourceQuery } from "../research/searchText.js";
+import { gather, renderEvidenceData } from "../research/service.js";
 import type {
   ConversationEventType,
   ConversationMessage,
@@ -97,6 +101,7 @@ type ServiceOptions = {
   competencePolicy?: CompetencePolicy;
   recentLimit?: number;
   forge?: ForgeBridge | null;
+  gather?: (input: { query: string; mode: ProviderMode }) => Promise<EvidenceBundle>;
 };
 
 type StartedRun = { runId: string };
@@ -113,6 +118,7 @@ export class ConversationService {
   private readonly competencePolicy: CompetencePolicy;
   private readonly recentLimit: number;
   private readonly forge: ForgeBridge | null;
+  private readonly gather: (input: { query: string; mode: ProviderMode }) => Promise<EvidenceBundle>;
 
   constructor(
     private readonly store: ConversationStore,
@@ -129,6 +135,7 @@ export class ConversationService {
     this.competencePolicy = options.competencePolicy ?? readCompetencePolicy(process.env.COE_COMPETENCE);
     this.recentLimit = options.recentLimit ?? 8;
     this.forge = options.forge ?? null;
+    this.gather = options.gather ?? ((input) => gather({ query: input.query, mode: input.mode }));
   }
 
   async create(input?: { metadata?: Record<string, string> }): Promise<ConversationRecord> {
@@ -207,15 +214,12 @@ export class ConversationService {
       decision = failedClosedCompetence();
     }
 
-    const deferred = decision.outcome === "research"
-      || (decision.outcome === "clarify" && decision.clarifyTarget === "lookup");
     this.pushEvent(record, "route.decided", {
       action: decision.action,
       outcome: decision.outcome,
       reason: decision.reason,
       research: decision.research,
-      clarifyTarget: decision.clarifyTarget,
-      ...(deferred ? { deferred: true } : {})
+      clarifyTarget: decision.clarifyTarget
     });
     if (decision.outcome === "offer" && decision.question) {
       record.pendingDeliberation = {
@@ -229,11 +233,11 @@ export class ConversationService {
       record.pendingDeliberation = null;
     }
 
-    if (decision.outcome === "clarify" && decision.clarifyTarget === "chamber") {
+    if (decision.outcome === "clarify") {
       const assistant = this.appendMessage(record, {
         role: "assistant",
         kind: "chat",
-        content: needsQuestionCopy(),
+        content: decision.clarifyTarget === "lookup" ? lookupClarifyCopy() : needsQuestionCopy(),
         route: { action: "needs_question", reason: decision.reason }
       });
       record = await this.save(record);
@@ -241,12 +245,18 @@ export class ConversationService {
     }
 
     if (decision.outcome === "deliberate") {
-      return this.startDeliberation(record, decision.question ?? "", decision.reason, mode);
+      return this.startDeliberation(record, decision.question ?? "", decision.reason, decision.research, mode);
     }
 
-    // Lookup and research stay ordinary talk. The message schema has no research action.
+    const evidence = decision.outcome === "research"
+      ? await this.gatherResearch(record, decision.question ?? "")
+      : undefined;
     const route = {
-      action: decision.outcome === "offer" ? "offer" as const : "converse" as const,
+      action: decision.outcome === "offer"
+        ? "offer" as const
+        : decision.outcome === "research"
+          ? "research" as const
+          : "converse" as const,
       reason: decision.reason
     };
     const offered = route.action === "offer";
@@ -258,7 +268,7 @@ export class ConversationService {
     });
 
     try {
-      const prose = await this.complete(record, this.recentLimit);
+      const prose = await this.complete(record, this.recentLimit, evidence);
       if (!prose.trim()) throw new Error("malformed empty response");
       const extracted = extractRecommendation(prose);
       const suffix = offered ? offerSuffix(decision.reason) : "";
@@ -311,6 +321,7 @@ export class ConversationService {
     record: ConversationRecord,
     question: string,
     reason: string,
+    research: boolean,
     mode?: ProviderMode
   ): Promise<TurnResult> {
     const prepared = prepareContext(record, this.recentLimit);
@@ -320,7 +331,8 @@ export class ConversationService {
         question,
         summary: prepared.summary,
         recent: toContextTurns(prepared.recent),
-        mode
+        mode,
+        research
       });
       started = await this.council.startRun(request);
     } catch (error) {
@@ -364,18 +376,42 @@ export class ConversationService {
     }
   }
 
-  private async complete(record: ConversationRecord, limit: number): Promise<string> {
+  private async gatherResearch(record: ConversationRecord, question: string): Promise<EvidenceBundle | undefined> {
+    const query = buildSourceQuery(question);
+    const started = Date.now();
+    try {
+      const bundle = await this.gather({ query, mode: this.completer.mode });
+      const sourceKinds: Array<EvidenceBundle["items"][number]["sourceKind"]> = [];
+      for (const item of bundle.items) {
+        if (!sourceKinds.includes(item.sourceKind)) sourceKinds.push(item.sourceKind);
+      }
+      this.pushEvent(record, "research.gathered", {
+        status: bundle.status,
+        itemCount: bundle.items.length,
+        sourceKinds,
+        queryChars: query.length,
+        durationMs: Date.now() - started
+      });
+      return bundle;
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      this.pushEvent(record, "research.unavailable", { message: text.slice(0, 300) });
+      return undefined;
+    }
+  }
+
+  private async complete(record: ConversationRecord, limit: number, bundle?: EvidenceBundle): Promise<string> {
     const turns = this.modelTurns(record, limit);
     try {
       return await this.completer.complete({
-        system: systemPrompt(record.summary),
+        system: promptWithEvidence(systemPrompt(record.summary), bundle),
         messages: turns
       });
     } catch (error) {
       if (!isContextOverflow(error) || limit <= 4) throw error;
       const retryTurns = this.modelTurns(record, 4);
       return this.completer.complete({
-        system: systemPrompt(record.summary),
+        system: promptWithEvidence(systemPrompt(record.summary), bundle),
         messages: retryTurns
       });
     }
@@ -794,6 +830,11 @@ export class ConversationService {
 function systemPrompt(summary: string): string {
   if (!summary.trim()) return CONVERSATION_SYSTEM;
   return `${CONVERSATION_SYSTEM}\n\nEarlier turns, folded:\n${summary}`;
+}
+
+function promptWithEvidence(system: string, bundle?: EvidenceBundle): string {
+  if (!bundle) return system;
+  return `${system}\n\n${renderEvidenceData(bundle)}`;
 }
 
 function titleFrom(text: string): string {
