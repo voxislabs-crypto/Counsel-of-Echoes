@@ -7,9 +7,10 @@ import { fileURLToPath } from "node:url";
 import { runRequestSchema } from "../core/schemas.js";
 import type { ConversationCompleter } from "../providers/conversationComplete.js";
 import { RunStore } from "../store/runStore.js";
+import type { CompetenceDecision, CompetenceInput } from "./competence.js";
 import { offerSuffix } from "./deliberation.js";
-import type { RouteDecision, RouteInput, RouterPatterns } from "./router.js";
 import { ForgeBridge } from "../forge/bridge.js";
+import { conversationMessageSchema, pendingDeliberationSchema } from "./schemas.js";
 import { ConversationPersistError, ConversationService, type DeliberationStarter } from "./service.js";
 import { ConversationStore, writeAtomic } from "./store.js";
 
@@ -26,7 +27,7 @@ type Harness = {
 async function harness(options: {
   complete?: ConversationCompleter["complete"];
   recentLimit?: number;
-  router?: (input: RouteInput, patterns?: RouterPatterns) => RouteDecision;
+  competence?: (input: CompetenceInput) => CompetenceDecision;
   writer?: (target: string, contents: string) => Promise<void>;
   forge?: ForgeBridge | null;
 } = {}): Promise<Harness> {
@@ -62,7 +63,7 @@ async function harness(options: {
   };
   const service = new ConversationService(conversations, council, completer, runs, {
     recentLimit: options.recentLimit,
-    router: options.router,
+    competence: options.competence,
     forge: options.forge
   });
   return { dir, runs, service, calls, completions };
@@ -227,6 +228,7 @@ test("an offer waits for confirmation and a declined offer does not start a run"
 
     const accepted = await service.postMessage(created.conversationId, "yes");
     assert.equal(calls.length, 1);
+    assert.equal((calls[0] as { research: boolean }).research, false);
     assert.equal(accepted.turn.status, "deliberating");
     assert.equal(accepted.conversation.pendingDeliberation, null);
 
@@ -243,7 +245,7 @@ test("an offer waits for confirmation and a declined offer does not start a run"
 
 test("routing and provider failures keep the user message", async () => {
   const routed = await harness({
-    router: () => {
+    competence: () => {
       throw new Error("router exploded");
     }
   });
@@ -478,4 +480,93 @@ test("an armed bridge runs a read-only audit and returns evidence", async () => 
     await rm(dir, { recursive: true, force: true });
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("a factual height question is deferred research and stays ordinary talk", async () => {
+  const { dir, service, calls, completions } = await harness();
+  try {
+    const created = await service.create();
+    const turn = await service.postMessage(
+      created.conversationId,
+      "What is the official height of Mount Everest?"
+    );
+    const decided = turn.conversation.events.find((event) => event.type === "route.decided");
+    assert.equal(decided?.payload.outcome, "research");
+    assert.equal(decided?.payload.deferred, true);
+    const message = turn.conversation.messages.at(-1);
+    assert.ok(message);
+    assert.equal(message.kind, "chat");
+    assert.equal(message.route?.action, "converse");
+    conversationMessageSchema.parse(message);
+    assert.equal(completions.length, 1);
+    assert.equal(calls.length, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("an authorized convene records research and starts the run without it", async () => {
+  const { dir, service, calls } = await harness();
+  try {
+    const created = await service.create();
+    const turn = await service.postMessage(
+      created.conversationId,
+      "Run the council and gather sources on whether the event log should be the source of truth"
+    );
+    const decided = turn.conversation.events.find((event) => event.type === "route.decided");
+    assert.equal(decided?.payload.research, true);
+    assert.equal(decided?.payload.deferred, undefined);
+    assert.equal(calls.length, 1);
+    assert.equal((calls[0] as { research: boolean }).research, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a plain convene records research false on the decision and the run", async () => {
+  const { dir, service, calls } = await harness();
+  try {
+    const created = await service.create();
+    const turn = await service.postMessage(
+      created.conversationId,
+      "Run the council on whether the event log should be the source of truth"
+    );
+    const decided = turn.conversation.events.find((event) => event.type === "route.decided");
+    assert.equal(decided?.payload.research, false);
+    assert.equal(decided?.payload.deferred, undefined);
+    assert.equal(calls.length, 1);
+    assert.equal((calls[0] as { research: boolean }).research, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a gather-sources offer stores research and a later lookup clears it", async () => {
+  const { dir, service, calls } = await harness();
+  try {
+    const created = await service.create();
+    const offered = await service.postMessage(
+      created.conversationId,
+      "Should we decide between the queue and the log, and gather sources?"
+    );
+    assert.equal(offered.conversation.pendingDeliberation?.research, true);
+    assert.equal(calls.length, 0);
+    const next = await service.postMessage(
+      created.conversationId,
+      "What is the official height of Mount Everest?"
+    );
+    assert.equal(next.conversation.pendingDeliberation, null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a pending deliberation without research still parses", () => {
+  const parsed = pendingDeliberationSchema.parse({
+    question: "Choose the event log or the queue for receipts.",
+    reason: "Confirm before convening the chamber.",
+    offeredAt: "2026-01-01T00:00:00.000Z"
+  });
+  assert.equal(parsed.question, "Choose the event log or the queue for receipts.");
+  assert.equal(parsed.research, undefined);
 });

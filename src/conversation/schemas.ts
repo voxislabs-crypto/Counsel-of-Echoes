@@ -104,7 +104,8 @@ export const conversationEventSchema = z.object({
 export const pendingDeliberationSchema = z.object({
   question: z.string().min(10).max(4000),
   reason: z.string().min(1).max(300),
-  offeredAt: z.string().min(1)
+  offeredAt: z.string().min(1),
+  research: z.boolean().optional()
 });
 
 export const conversationRecordSchema = z.object({

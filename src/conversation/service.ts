@@ -2,6 +2,14 @@ import { randomUUID } from "node:crypto";
 import type { CouncilEvent, RunStatus } from "../core/schemas.js";
 import type { ConversationCompleter } from "../providers/conversationComplete.js";
 import type { ProviderMode } from "../providers/types.js";
+import {
+  decideCompetence,
+  failedClosedCompetence,
+  readCompetencePolicy,
+  type CompetenceDecision,
+  type CompetenceInput,
+  type CompetencePolicy
+} from "./competence.js";
 import { coalesceTurns, prepareContext, toContextTurns, type ContextTurn } from "./context.js";
 import {
   assembleDeliberationInput,
@@ -15,11 +23,8 @@ import {
 import { extractRecommendation } from "./recommendation.js";
 import {
   readRouterMode,
-  routeTurn,
-  type RouteDecision,
   type RouterMode,
-  type RouterPatterns,
-  type RouteInput
+  type RouterPatterns
 } from "./router.js";
 import { ForgeBridgeError, type EngineeringRecord, type EngineeringRequest, type ForgeBridge } from "../forge/bridge.js";
 import { decideEngineering, type EngineeringDecision } from "../forge/orchestration.js";
@@ -86,9 +91,10 @@ export type RunEventSource = {
 type ServiceOptions = {
   now?: () => string;
   createId?: () => string;
-  router?: (input: RouteInput, patterns?: RouterPatterns) => RouteDecision;
+  competence?: (input: CompetenceInput) => CompetenceDecision;
   patterns?: RouterPatterns;
   routerMode?: RouterMode;
+  competencePolicy?: CompetencePolicy;
   recentLimit?: number;
   forge?: ForgeBridge | null;
 };
@@ -101,9 +107,10 @@ export class ConversationService {
   private readonly pendingLinks = new Set<string>();
   private readonly now: () => string;
   private readonly createId: () => string;
-  private readonly router: (input: RouteInput, patterns?: RouterPatterns) => RouteDecision;
+  private readonly competence: (input: CompetenceInput) => CompetenceDecision;
   private readonly patterns: RouterPatterns | undefined;
   private readonly routerMode: RouterMode;
+  private readonly competencePolicy: CompetencePolicy;
   private readonly recentLimit: number;
   private readonly forge: ForgeBridge | null;
 
@@ -116,9 +123,10 @@ export class ConversationService {
   ) {
     this.now = options.now ?? (() => new Date().toISOString());
     this.createId = options.createId ?? randomUUID;
-    this.router = options.router ?? routeTurn;
     this.patterns = options.patterns;
+    this.competence = options.competence ?? ((input) => decideCompetence(input, this.patterns));
     this.routerMode = options.routerMode ?? readRouterMode(process.env.COE_CONVERSATION_ROUTER);
+    this.competencePolicy = options.competencePolicy ?? readCompetencePolicy(process.env.COE_COMPETENCE);
     this.recentLimit = options.recentLimit ?? 8;
     this.forge = options.forge ?? null;
   }
@@ -184,46 +192,64 @@ export class ConversationService {
       return this.startEngineering(record, engineering);
     }
 
-    let decision: RouteDecision;
+    let decision: CompetenceDecision;
     try {
-      decision = this.router({
+      decision = this.competence({
         text,
         pendingQuestion: record.pendingDeliberation?.question ?? null,
+        pendingResearch: record.pendingDeliberation?.research === true,
         history: record.messages.map((message) => ({ role: message.role, content: message.content })),
-        mode: this.routerMode
-      }, this.patterns);
+        mode: this.routerMode,
+        policy: this.competencePolicy
+      });
     } catch (error) {
       console.error("conversation routing failed", error);
-      decision = { action: "converse", reason: "Routing failed closed. Continuing the conversation." };
+      decision = failedClosedCompetence();
     }
 
-    this.pushEvent(record, "route.decided", { action: decision.action, reason: decision.reason });
-    if (decision.action === "offer") {
+    const deferred = decision.outcome === "research"
+      || (decision.outcome === "clarify" && decision.clarifyTarget === "lookup");
+    this.pushEvent(record, "route.decided", {
+      action: decision.action,
+      outcome: decision.outcome,
+      reason: decision.reason,
+      research: decision.research,
+      clarifyTarget: decision.clarifyTarget,
+      ...(deferred ? { deferred: true } : {})
+    });
+    if (decision.outcome === "offer" && decision.question) {
       record.pendingDeliberation = {
         question: decision.question,
         reason: decision.reason,
-        offeredAt: this.now()
+        offeredAt: this.now(),
+        research: decision.research
       };
       this.pushEvent(record, "deliberation.offered", { reason: decision.reason, questionChars: decision.question.length });
     } else {
       record.pendingDeliberation = null;
     }
 
-    if (decision.action === "needs_question") {
+    if (decision.outcome === "clarify" && decision.clarifyTarget === "chamber") {
       const assistant = this.appendMessage(record, {
         role: "assistant",
         kind: "chat",
         content: needsQuestionCopy(),
-        route: { action: decision.action, reason: decision.reason }
+        route: { action: "needs_question", reason: decision.reason }
       });
       record = await this.save(record);
       return { conversation: record, turn: { status: "completed", messageId: assistant.messageId } };
     }
 
-    if (decision.action === "deliberate") {
-      return this.startDeliberation(record, decision.question, decision.reason, mode);
+    if (decision.outcome === "deliberate") {
+      return this.startDeliberation(record, decision.question ?? "", decision.reason, mode);
     }
 
+    // Lookup and research stay ordinary talk. The message schema has no research action.
+    const route = {
+      action: decision.outcome === "offer" ? "offer" as const : "converse" as const,
+      reason: decision.reason
+    };
+    const offered = route.action === "offer";
     const started = Date.now();
     this.pushEvent(record, "provider.started", {
       providerName: this.completer.providerName,
@@ -235,13 +261,13 @@ export class ConversationService {
       const prose = await this.complete(record, this.recentLimit);
       if (!prose.trim()) throw new Error("malformed empty response");
       const extracted = extractRecommendation(prose);
-      const suffix = decision.action === "offer" ? offerSuffix(decision.reason) : "";
+      const suffix = offered ? offerSuffix(decision.reason) : "";
       const assistant = this.appendMessage(record, {
         role: "assistant",
-        kind: decision.action === "offer" ? "offer" : "chat",
+        kind: offered ? "offer" : "chat",
         content: boundContent(`${extracted.prose}${suffix}`),
         ...(extracted.recommendation ? { recommendation: extracted.recommendation } : {}),
-        route: { action: decision.action, reason: decision.reason }
+        route
       });
       this.pushEvent(record, "message.accepted", { role: "assistant", messageId: assistant.messageId, chars: assistant.content.length });
       this.pushEvent(record, "provider.completed", {
@@ -255,20 +281,20 @@ export class ConversationService {
       return {
         conversation: record,
         turn: {
-          status: decision.action === "offer" ? "offered" : "completed",
+          status: offered ? "offered" : "completed",
           messageId: assistant.messageId
         }
       };
     } catch (error) {
       if (error instanceof ConversationPersistError) throw error;
-      const content = decision.action === "offer"
+      const content = offered
         ? boundContent(`${providerFailureCopy(error)}${offerSuffix(decision.reason)}`)
         : providerFailureCopy(error);
       const assistant = this.appendMessage(record, {
         role: "assistant",
         kind: "error",
         content,
-        route: { action: decision.action, reason: decision.reason }
+        route
       });
       this.pushEvent(record, "provider.failed", {
         providerName: this.completer.providerName,
