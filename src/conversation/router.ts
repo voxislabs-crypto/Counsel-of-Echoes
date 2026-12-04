@@ -130,6 +130,10 @@ function offerReason(text: string, patterns: RouterPatterns): string | null {
   return null;
 }
 
+export function deliberationOfferReason(text: string, patterns: RouterPatterns): string | null {
+  return offerReason(text, patterns);
+}
+
 export function substantiveQuestion(text: string, history: ContextTurn[]): string | null {
   const stripped = stripCommand(text);
   if (stripped.length >= SUBSTANTIVE_LENGTH) return stripped.slice(0, 4000);
