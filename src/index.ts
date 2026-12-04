@@ -4,6 +4,7 @@ import { readRuntimeConfig } from "./providers/index.js";
 import { RunStore } from "./store/runStore.js";
 import { CouncilService } from "./core/council.js";
 import { createApp } from "./server/app.js";
+import { RunPresence } from "./server/runPresence.js";
 import { attachCouncilWebSocket } from "./server/websocket.js";
 import { EvalStore } from "./evals/store.js";
 import { EvalService } from "./evals/service.js";
@@ -49,7 +50,14 @@ async function main() {
   const app = createApp({ council, store, config, evals, conversations, providerRegistry, seatBindings });
   const server = http.createServer(app);
 
-  attachCouncilWebSocket(server, store);
+  const presence = new RunPresence({
+    isActive: (runId) => {
+      const status = store.getRun(runId)?.status;
+      return status === "pending" || status === "running";
+    },
+    cancelRun: (runId) => council.cancelRun(runId)
+  });
+  attachCouncilWebSocket(server, store, presence);
 
   server.listen(config.port, "127.0.0.1", () => {
     console.log(`Council of Echoes listening on http://localhost:${config.port}`);

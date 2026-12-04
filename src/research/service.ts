@@ -1,3 +1,4 @@
+import { isRunCancellation, throwIfAborted } from "../providers/providerSignal.js";
 import type { ProviderMode } from "../providers/types.js";
 import { collectEvidenceItems, type EvidenceRetrieval } from "./collectEvidence.js";
 import { fixtureSearch } from "./fixtureProvider.js";
@@ -38,7 +39,9 @@ export async function gatherForRun(input: {
   scholar?: ScholarClient;
   claims?: SeatClaimText;
   overrides?: ResearchOverrides;
+  signal?: AbortSignal;
 }): Promise<EvidenceBundle | undefined> {
+  throwIfAborted(input.signal);
   if (!researchRequested(input.research)) return undefined;
   return gather(input);
 }
@@ -51,7 +54,9 @@ export async function gather(input: {
   scholar?: ScholarClient;
   claims?: SeatClaimText;
   overrides?: ResearchOverrides;
+  signal?: AbortSignal;
 }): Promise<EvidenceBundle> {
+  throwIfAborted(input.signal);
   try {
     const retrieval = input.mode === "mock"
       ? await loadFixtureEvidence(input.query)
@@ -59,9 +64,11 @@ export async function gather(input: {
         wikipedia: input.wikipedia,
         reddit: input.reddit,
         scholar: input.scholar
-      }, input.claims, input.overrides);
+      }, input.claims, input.overrides, input.signal);
+    throwIfAborted(input.signal);
     return bundleFromRetrieval(input.query, retrieval);
-  } catch {
+  } catch (error) {
+    if (isRunCancellation(error)) throw error;
     return EMPTY(input.query);
   }
 }
@@ -75,12 +82,13 @@ async function loadLiveEvidence(
   query: string,
   clients: SourceClients,
   claims?: SeatClaimText,
-  overrides?: ResearchOverrides
+  overrides?: ResearchOverrides,
+  signal?: AbortSignal
 ): Promise<EvidenceRetrieval> {
   const [wikipedia, reddit, scholar] = await Promise.all([
-    settleRetrieval(() => loadSeatEvidence("gpt", query, clients, claims?.gpt, overrides)),
-    settleRetrieval(() => loadSeatEvidence("grok", query, clients, claims?.grok, overrides)),
-    settleRetrieval(() => loadSeatEvidence("claude", query, clients, claims?.claude, overrides))
+    settleRetrieval(() => loadSeatEvidence("gpt", query, clients, claims?.gpt, overrides, signal)),
+    settleRetrieval(() => loadSeatEvidence("grok", query, clients, claims?.grok, overrides, signal)),
+    settleRetrieval(() => loadSeatEvidence("claude", query, clients, claims?.claude, overrides, signal))
   ]);
   return {
     items: [...wikipedia.items, ...reddit.items, ...scholar.items],
@@ -93,27 +101,30 @@ async function loadSeatEvidence(
   query: string,
   clients: SourceClients,
   claim?: string,
-  overrides?: ResearchOverrides
+  overrides?: ResearchOverrides,
+  signal?: AbortSignal
 ): Promise<EvidenceRetrieval> {
+  throwIfAborted(signal);
   const adapter = sourceAdapterFor(seat);
   if (!adapter) return { items: [], failed: 0 };
   if (seat === "claude" && overrides?.scholarQuery?.trim()) {
-    return adapter.retrieve(buildSourceQuery(overrides.scholarQuery), clients);
+    return adapter.retrieve(buildSourceQuery(overrides.scholarQuery), clients, undefined, signal);
   }
   const shaped = shapeSeatQuery(seat, query, claim);
   if (seat === "grok" && overrides?.subreddits && overrides.subreddits.length > 0) {
     return adapter.retrieve(shaped, {
       ...clients,
       reddit: { ...clients.reddit, subreddits: overrides.subreddits }
-    });
+    }, undefined, signal);
   }
-  return adapter.retrieve(shaped, clients);
+  return adapter.retrieve(shaped, clients, undefined, signal);
 }
 
 async function settleRetrieval(run: () => Promise<EvidenceRetrieval>): Promise<EvidenceRetrieval> {
   try {
     return await run();
-  } catch {
+  } catch (error) {
+    if (isRunCancellation(error)) throw error;
     return { items: [], failed: 0 };
   }
 }

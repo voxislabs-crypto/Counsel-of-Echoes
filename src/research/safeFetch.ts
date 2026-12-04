@@ -2,6 +2,7 @@ import http from "node:http";
 import https from "node:https";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { openProviderSignal, runCancellationError, throwIfAborted } from "../providers/providerSignal.js";
 const TIMEOUT_MS = 8_000;
 const MAX_BYTES = 800_000;
 const MAX_REDIRECTS = 3;
@@ -30,9 +31,11 @@ export async function safeFetch(
   parentSignal?: AbortSignal,
   headers?: Record<string, string>
 ): Promise<SafeFetchResult> {
+  throwIfAborted(parentSignal);
   let current = rawUrl;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    throwIfAborted(parentSignal);
     const target = await assertPublicHttpUrl(current);
     const response = await requestOnce(target, parentSignal, { ...REQUEST_HEADERS, ...headers });
 
@@ -179,12 +182,31 @@ function requestOnce(
   parentSignal: AbortSignal | undefined,
   headers: Record<string, string>
 ): Promise<FetchResponse> {
-  const timeout = AbortSignal.timeout(TIMEOUT_MS);
-  const signal = parentSignal ? AbortSignal.any([parentSignal, timeout]) : timeout;
+  const opened = openProviderSignal(parentSignal, TIMEOUT_MS);
+  if (opened.signal.aborted) {
+    opened.close();
+    return Promise.reject(parentSignal?.aborted ? runCancellationError() : new SafeFetchError("Fetch timed out"));
+  }
+
   const lib = target.url.protocol === "https:" ? https : http;
   const family = isIP(target.address) as 4 | 6;
+  let settled = false;
 
   return new Promise((resolve, reject) => {
+    let abort = () => undefined;
+    const cleanup = () => {
+      opened.signal.removeEventListener("abort", abort);
+      opened.close();
+    };
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+    };
+    const rejectOnce = (error: Error) => {
+      finish();
+      reject(error);
+    };
     const request = lib.request({
       protocol: target.url.protocol,
       hostname: target.url.hostname,
@@ -208,7 +230,7 @@ function requestOnce(
       let total = 0;
       const fail = (error: Error) => {
         response.destroy();
-        reject(error);
+        rejectOnce(error);
       };
 
       response.on("data", (chunk: Buffer) => {
@@ -220,6 +242,8 @@ function requestOnce(
         chunks.push(chunk);
       });
       response.on("end", () => {
+        if (settled) return;
+        finish();
         resolve({
           status: response.statusCode ?? 0,
           location: response.headers.location,
@@ -230,16 +254,12 @@ function requestOnce(
       response.on("error", fail);
     });
 
-    const abort = () => {
-      request.destroy(new SafeFetchError("Fetch timed out"));
+    abort = () => {
+      request.destroy(parentSignal?.aborted ? runCancellationError() : new SafeFetchError("Fetch timed out"));
     };
-    if (signal.aborted) {
-      abort();
-      return;
-    }
-    signal.addEventListener("abort", abort, { once: true });
-    request.on("error", reject);
-    request.on("close", () => signal.removeEventListener("abort", abort));
+    opened.signal.addEventListener("abort", abort, { once: true });
+    request.on("error", rejectOnce);
+    request.on("close", cleanup);
     request.end();
   });
 }

@@ -5,5 +5,5 @@ export type SearchLead = {
 };
 
 export interface SearchProvider {
-  search(query: string): Promise<SearchLead[]>;
+  search(query: string, signal?: AbortSignal): Promise<SearchLead[]>;
 }

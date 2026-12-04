@@ -6,13 +6,14 @@ import {
   isAllowedLocalOrigin,
   readSecurityHeaders,
 } from "./security.js";
+import type { RunPresence } from "./runPresence.js";
 
 type ClientState = {
   socket: WebSocket;
   subscribedRunId?: string;
 };
 
-export function attachCouncilWebSocket(server: Server, store: RunStore) {
+export function attachCouncilWebSocket(server: Server, store: RunStore, presence?: RunPresence) {
   const wss = new WebSocketServer({ noServer: true });
   const clients = new Set<ClientState>();
 
@@ -45,7 +46,11 @@ export function attachCouncilWebSocket(server: Server, store: RunStore) {
           };
 
           if (message.type === "subscribe" && message.runId) {
-            state.subscribedRunId = message.runId;
+            if (state.subscribedRunId !== message.runId) {
+              if (state.subscribedRunId) presence?.unsubscribe(state.subscribedRunId);
+              presence?.subscribe(message.runId);
+              state.subscribedRunId = message.runId;
+            }
             const run = store.getRun(message.runId);
 
             if (run) {
@@ -65,6 +70,7 @@ export function attachCouncilWebSocket(server: Server, store: RunStore) {
       });
 
       websocket.on("close", () => {
+        if (state.subscribedRunId) presence?.unsubscribe(state.subscribedRunId);
         clients.delete(state);
       });
     });

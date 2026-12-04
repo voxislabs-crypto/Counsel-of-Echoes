@@ -246,6 +246,79 @@ test("cancel route requires CSRF and only cancels the active run", async () => {
   }
 });
 
+test("the run snapshot keeps the endpoint captured at the start", async () => {
+  const started = await openCouncil();
+  try {
+    let endpoint = "https://first.example/v1";
+    const council = new CouncilService(started.store, lifecycleConfig(), undefined, undefined, undefined, () => (
+      seats().map((agentId) => delegate(agentId, { endpoint }))
+    ));
+    const first = await council.runAndWait({
+      question: "Should the first snapshot keep its original endpoint?",
+      mode: "mock",
+      research: false
+    });
+    endpoint = "https://second.example/v1";
+    const second = await council.runAndWait({
+      question: "Should the second snapshot record the endpoint used then?",
+      mode: "mock",
+      research: false
+    });
+    const storedFirst = started.store.getRun(first.runId);
+    assert.deepEqual(storedFirst?.configurationSnapshot?.map((item) => item.endpoint), [
+      "https://first.example/v1",
+      "https://first.example/v1",
+      "https://first.example/v1"
+    ]);
+    assert.deepEqual(second.configurationSnapshot?.map((item) => item.endpoint), [
+      "https://second.example/v1",
+      "https://second.example/v1",
+      "https://second.example/v1"
+    ]);
+    const payload = storedFirst?.events.find((event) => event.type === "run.started")?.payload.configurationSnapshot;
+    assert.equal(Array.isArray(payload) && payload[0] && typeof payload[0] === "object" && "endpoint" in payload[0]
+      ? payload[0].endpoint
+      : "", "https://first.example/v1");
+  } finally {
+    await started.close();
+  }
+});
+
+test("a cancelled Voxis context load does not start proposals", async () => {
+  const started = await openCouncil();
+  try {
+    let seen = false;
+    const council = new CouncilService(started.store, { ...lifecycleConfig(), voxisContext: true }, {
+      async fetchSeatContext(_seatId, _topic, signal) {
+        seen = true;
+        await new Promise<void>((_resolve, reject) => {
+          if (signal?.aborted) {
+            reject(cancelledError());
+            return;
+          }
+          signal?.addEventListener("abort", () => reject(cancelledError()), { once: true });
+        });
+        return "context";
+      },
+      async writeRound() {
+        return { ok: false, written: 0 };
+      }
+    }, undefined, undefined, () => seats().map((agentId) => delegate(agentId, { mode: "ollama" })));
+    const run = await council.startRun({
+      question: "Should a cancelled context load skip proposals entirely?",
+      mode: "ollama",
+      research: false
+    });
+    await waitFor(() => seen);
+    assert.equal(council.cancelRun(run.runId), true);
+    const record = await waitForStatus(started.store, run.runId, "failed");
+    assert.equal(record.error, "Run cancelled.");
+    assert.equal(record.events.some((event) => event.type === "proposal.started"), false);
+  } finally {
+    await started.close();
+  }
+});
+
 type Gate = {
   signals: AbortSignal[];
   pending: Promise<void>;
@@ -293,6 +366,7 @@ function delegate(
     agentId,
     providerName: overrides.providerName ?? mock.providerName,
     modelName: mock.modelName,
+    endpoint: overrides.endpoint ?? mock.endpoint,
     mode: overrides.mode ?? mock.mode,
     propose: overrides.propose ?? ((input) => mock.propose(input)),
     critique: overrides.critique ?? ((input) => mock.critique(input)),

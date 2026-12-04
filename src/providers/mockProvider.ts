@@ -15,6 +15,7 @@ const stanceTemplates: Record<AgentId, string> = {
 export class MockProvider implements CouncilProvider {
   readonly providerName = "mock";
   readonly modelName: string;
+  readonly endpoint = "mock";
   readonly mode = "mock" as const;
 
   constructor(readonly agentId: AgentId) {

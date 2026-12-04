@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import test from "node:test";
+import type { AgentId } from "../core/agents.js";
+import { LiveProvider } from "./liveProvider.js";
+import { createOllamaProvider } from "./ollamaProvider.js";
+
+const liveKinds = [
+  { kind: "openai", agentId: "gpt", path: "/v1/chat/completions" },
+  { kind: "xai", agentId: "grok", path: "/v1/chat/completions" },
+  { kind: "anthropic", agentId: "claude", path: "/v1/messages" }
+] as const;
+
+for (const spec of liveKinds) {
+  test(`${spec.kind} propose reads a local fake server`, async () => {
+    const seen: string[] = [];
+    const server = await listen(async (request, response) => {
+      seen.push(request.url ?? "");
+      await readBody(request);
+      const content = proposalJson(spec.agentId, `${spec.kind}-test`);
+      const body = spec.kind === "anthropic"
+        ? { content: [{ type: "text", text: content }] }
+        : { choices: [{ message: { content } }] };
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(body));
+    });
+    try {
+      const provider = new LiveProvider({
+        kind: spec.kind,
+        apiKey: `local-${spec.kind}-key`,
+        modelName: `${spec.kind}-test`,
+        agentId: spec.agentId,
+        endpoint: `${server.base}/v1`,
+        timeoutMs: 2_000
+      });
+      const proposal = await provider.propose({
+        question: "Should this seat accept the local fake server?",
+        context: "",
+        peers: peers(spec.agentId)
+      });
+      assert.equal(provider.endpoint, `${server.base}/v1`);
+      assert.equal(proposal.agentId, spec.agentId);
+      assert.equal(proposal.claims.length >= 2, true);
+      assert.deepEqual(seen, [spec.path]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test(`${spec.kind} propose reports an HTTP failure from the local fake server`, async () => {
+    let hits = 0;
+    const server = await listen(async (request, response) => {
+      hits += 1;
+      await readBody(request);
+      response.writeHead(500);
+      response.end("no");
+    });
+    try {
+      const provider = new LiveProvider({
+        kind: spec.kind,
+        apiKey: `local-${spec.kind}-key`,
+        modelName: `${spec.kind}-test`,
+        agentId: spec.agentId,
+        endpoint: `${server.base}/v1`,
+        timeoutMs: 2_000
+      });
+      await assert.rejects(provider.propose({
+        question: "Should a failed fake server fail this seat?",
+        context: "",
+        peers: peers(spec.agentId)
+      }), new RegExp(`${spec.kind} request failed with 500`));
+      assert.equal(hits, 1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test(`${spec.kind} propose aborts the local fake server call`, { timeout: 8_000 }, async () => {
+    let arrived = false;
+    const server = await listen((request) => {
+      arrived = true;
+      request.on("error", () => undefined);
+    });
+    const controller = new AbortController();
+    try {
+      const provider = new LiveProvider({
+        kind: spec.kind,
+        apiKey: `local-${spec.kind}-key`,
+        modelName: `${spec.kind}-test`,
+        agentId: spec.agentId,
+        endpoint: `${server.base}/v1`,
+        timeoutMs: 2_000
+      });
+      const pending = provider.propose({
+        question: "Should aborting this seat stop the fake server call?",
+        context: "",
+        peers: peers(spec.agentId),
+        signal: controller.signal
+      });
+      await waitFor(() => arrived);
+      controller.abort();
+      await assert.rejects(pending, /aborted/);
+    } finally {
+      controller.abort();
+      await server.close();
+    }
+  });
+}
+
+test("ollama propose reads, fails, and aborts against a local fake server", { timeout: 8_000 }, async () => {
+  const requests: Array<{ url: string; status: number }> = [];
+  let mode: "ok" | "fail" | "hang" = "ok";
+  let arrived = false;
+  const server = await listen(async (request, response) => {
+    requests.push({ url: request.url ?? "", status: mode === "fail" ? 500 : 200 });
+    if (mode === "hang") {
+      arrived = true;
+      request.on("error", () => undefined);
+      return;
+    }
+    await readBody(request);
+    if (mode === "fail") {
+      response.writeHead(500);
+      response.end("no");
+      return;
+    }
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ message: { content: proposalJson("gpt", "llama3.1:8b") } }));
+  });
+  try {
+    const provider = createOllamaProvider({
+      agentId: "gpt",
+      baseUrl: server.base,
+      systemPrompt: "Return JSON only."
+    });
+    assert.equal(provider.endpoint, server.base);
+    const proposal = await provider.propose({
+      question: "Should Ollama accept the local fake server?",
+      context: "",
+      peers: ["claude", "grok"]
+    });
+    assert.equal(proposal.agentId, "gpt");
+    assert.equal(proposal.claims.length >= 2, true);
+
+    mode = "fail";
+    await assert.rejects(provider.propose({
+      question: "Should a failed Ollama fake server fail this seat?",
+      context: "",
+      peers: ["claude", "grok"]
+    }), /ollama request failed with 500/);
+
+    mode = "hang";
+    const controller = new AbortController();
+    const pending = provider.propose({
+      question: "Should aborting Ollama stop the fake server call?",
+      context: "",
+      peers: ["claude", "grok"],
+      signal: controller.signal
+    });
+    await waitFor(() => arrived);
+    controller.abort();
+    await assert.rejects(pending, /aborted/);
+    assert.deepEqual(requests.map((item) => item.url), ["/api/chat", "/api/chat", "/api/chat"]);
+  } finally {
+    await server.close();
+  }
+});
+
+function proposalJson(agentId: AgentId, model: string): string {
+  return JSON.stringify({
+    agentId,
+    model,
+    stance: "Keep the provider call on the local fake.",
+    summary: "The seat returned a schema-valid proposal from the fake server.",
+    claims: [
+      {
+        id: `${agentId}:c1`,
+        statement: "The fake server answered this seat.",
+        rationale: "The test posted to the local listener.",
+        confidence: 0.8,
+        risk: "A live vendor would spend a paid call.",
+        evidenceIds: []
+      },
+      {
+        id: `${agentId}:c2`,
+        statement: "The response matches the vendor envelope.",
+        rationale: "The handler returned the documented content field.",
+        confidence: 0.7,
+        risk: "A shape change would fail recovery.",
+        evidenceIds: []
+      }
+    ],
+    assumptions: ["The listener is on 127.0.0.1."],
+    risks: ["A hanging response must abort."],
+    confidence: 0.75
+  });
+}
+
+function peers(agentId: AgentId): AgentId[] {
+  return (["gpt", "claude", "grok"] as AgentId[]).filter((id) => id !== agentId);
+}
+
+function listen(handler: http.RequestListener): Promise<{ base: string; close: () => Promise<void> }> {
+  const server = http.createServer(handler);
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address() as AddressInfo;
+      resolve({
+        base: `http://127.0.0.1:${address.port}`,
+        close: () => new Promise((done) => {
+          server.closeAllConnections();
+          server.close(() => done());
+        })
+      });
+    });
+  });
+}
+
+function readBody(request: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    request.on("error", reject);
+  });
+}
+
+async function waitFor(predicate: () => boolean): Promise<void> {
+  const startedAt = Date.now();
+  while (!predicate()) {
+    if (Date.now() - startedAt > 2_000) throw new Error("timed out waiting for the fake server");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}

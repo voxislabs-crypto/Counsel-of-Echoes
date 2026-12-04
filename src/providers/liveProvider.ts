@@ -37,6 +37,15 @@ export class LiveProvider implements CouncilProvider {
     return this.config.agentId;
   }
 
+  get endpoint(): string {
+    const base = this.config.endpoint ?? (this.config.kind === "anthropic"
+      ? "https://api.anthropic.com/v1"
+      : this.config.kind === "xai"
+        ? "https://api.x.ai/v1"
+        : "https://api.openai.com/v1");
+    return base.replace(/\/$/, "");
+  }
+
   async propose(input: ProposalInput): Promise<Proposal> {
     const profile = agentProfiles[this.agentId];
     const araGuidance = this.agentId === "grok" 

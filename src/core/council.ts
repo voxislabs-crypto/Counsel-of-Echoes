@@ -159,7 +159,8 @@ export class CouncilService {
         this.voxis,
         providers.map((provider) => provider.agentId),
         topic,
-        mode === "ollama" && this.config.voxisContext
+        mode === "ollama" && this.config.voxisContext,
+        signal
       );
       throwIfAborted(signal);
 
@@ -249,7 +250,7 @@ export class CouncilService {
       );
 
       throwIfAborted(signal);
-      const evidence = await this.gatherEvidence(runId, request, mode, proposals);
+      const evidence = await this.gatherEvidence(runId, request, mode, proposals, signal);
       throwIfAborted(signal);
 
       const firstPass = await this.collectCritiques(runId, providers, proposals, request, evidence, 1, "", signal);
@@ -400,7 +401,8 @@ export class CouncilService {
     runId: string,
     request: RunRequest,
     mode: ProviderMode,
-    proposals: Proposal[]
+    proposals: Proposal[],
+    signal?: AbortSignal
   ): Promise<EvidenceBundle | undefined> {
     if (!researchRequested(request.research)) {
       return undefined;
@@ -421,7 +423,8 @@ export class CouncilService {
       query: request.question,
       mode,
       claims,
-      overrides: request.researchOptions
+      overrides: request.researchOptions,
+      signal
     });
     if (!evidence) {
       return undefined;
@@ -572,7 +575,8 @@ function configurationSnapshot(providers: CouncilProvider[]) {
   return providers.map((provider) => ({
     seatId: provider.agentId,
     providerId: provider.providerName,
-    modelId: provider.modelName
+    modelId: provider.modelName,
+    endpoint: provider.endpoint
   }));
 }
 

@@ -44,6 +44,8 @@ export interface CouncilProvider {
   providerName: string;
   modelName: string;
   mode: ProviderMode;
+  // Non-secret origin captured for the run snapshot. Credentials stay off this field.
+  endpoint: string;
   propose(input: ProposalInput): Promise<Proposal>;
   critique(input: CritiqueInput): Promise<Critique>;
   synthesize(input: SynthesisInput): Promise<Synthesis>;

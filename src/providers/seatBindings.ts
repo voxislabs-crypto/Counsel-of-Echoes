@@ -1,4 +1,5 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import { agentProfiles, type AgentId } from "../core/agents.js";
 import type { ProviderId } from "./registry.js";
@@ -18,11 +19,35 @@ export type SeatDescriptor = {
   modelBinding?: SeatBinding;
 };
 
+export type SeatBindingPersistence = {
+  writeAndSync: (filePath: string, content: string) => Promise<void>;
+  replace: (source: string, destination: string) => Promise<void>;
+  remove: (filePath: string) => Promise<void>;
+};
+
+const persistenceOperations: SeatBindingPersistence = {
+  async writeAndSync(filePath, content) {
+    const file = await open(filePath, "wx", 0o600);
+    try {
+      await file.writeFile(content, "utf8");
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+  },
+  replace: rename,
+  remove: unlink
+};
+
 export class SeatBindingStore {
   private readonly filePath: string;
   private bindings: SeatBinding[] = [];
+  private mutationQueue: Promise<void> = Promise.resolve();
 
-  constructor(directory = path.resolve(process.cwd(), "data", "settings")) {
+  constructor(
+    directory = path.resolve(process.cwd(), "data", "settings"),
+    private readonly persistence: SeatBindingPersistence = persistenceOperations
+  ) {
     this.filePath = path.join(directory, "seat-bindings.json");
   }
 
@@ -51,9 +76,36 @@ export class SeatBindingStore {
   }
 
   async save(bindings: SeatBinding[]): Promise<void> {
-    this.bindings = parseBindings(bindings);
+    const next = parseBindings(bindings);
+    const operation = this.mutationQueue.then(() => this.commit(next));
+    this.mutationQueue = operation.catch(() => undefined);
+    return operation;
+  }
+
+  private async commit(next: SeatBinding[]): Promise<void> {
     await mkdir(path.dirname(this.filePath), { recursive: true });
-    await writeFile(this.filePath, JSON.stringify(this.bindings, null, 2), { encoding: "utf8", mode: 0o600 });
+    await this.persist(next);
+    this.bindings = next;
+  }
+
+  private async persist(bindings: SeatBinding[]): Promise<void> {
+    const temporaryPath = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
+    let replaced = false;
+    try {
+      await this.persistence.writeAndSync(temporaryPath, JSON.stringify(bindings, null, 2));
+      await this.persistence.replace(temporaryPath, this.filePath);
+      replaced = true;
+    } catch (error) {
+      throw new Error("Seat assignments could not be saved.", { cause: error });
+    } finally {
+      if (!replaced) {
+        try {
+          await this.persistence.remove(temporaryPath);
+        } catch {
+          // The temporary file may not have been created or may already be gone.
+        }
+      }
+    }
   }
 }
 

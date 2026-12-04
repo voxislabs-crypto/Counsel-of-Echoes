@@ -1,3 +1,4 @@
+import { isRunCancellation, throwIfAborted } from "../providers/providerSignal.js";
 import { collectEvidenceItems, MAX_EVIDENCE_ITEMS, type EvidenceRetrieval } from "./collectEvidence.js";
 import { buildSourceQuery } from "./searchText.js";
 import { safeFetch } from "./safeFetch.js";
@@ -34,11 +35,12 @@ export type RedditComment = {
 export type RedditSearchRequest = {
   query: string;
   subreddits: string[];
+  signal?: AbortSignal;
 };
 
 export type RedditClient = {
   search?: (input: RedditSearchRequest) => Promise<RedditPost[]>;
-  comments?: (post: RedditPost) => Promise<RedditComment[]>;
+  comments?: (post: RedditPost, signal?: AbortSignal) => Promise<RedditComment[]>;
   subreddits?: string[];
   minScore?: number;
   maxAgeDays?: number;
@@ -69,7 +71,9 @@ export async function loadRedditEvidence(input: {
   query: string;
   claim?: string;
   client?: RedditClient;
+  signal?: AbortSignal;
 }): Promise<EvidenceRetrieval> {
+  throwIfAborted(input.signal);
   try {
     const subreddits = normalizeSubreddits(input.client?.subreddits);
     const query = buildRedditSearchText(input.query, input.claim);
@@ -79,7 +83,7 @@ export async function loadRedditEvidence(input: {
     const nowMs = input.client?.nowMs ?? Date.parse(nowIso);
     const search = input.client?.search ?? defaultSearch;
     const comments = input.client?.comments ?? defaultComments;
-    const posts = await search({ query, subreddits });
+    const posts = await search({ query, subreddits, signal: input.signal });
     const ranked = rankPosts(posts, {
       minScore: input.client?.minScore ?? DEFAULT_REDDIT_MIN_SCORE,
       maxAgeDays: input.client?.maxAgeDays ?? DEFAULT_REDDIT_MAX_AGE_DAYS,
@@ -90,6 +94,7 @@ export async function loadRedditEvidence(input: {
     let failed = 0;
     let lookups = 0;
     for (const post of ranked) {
+      throwIfAborted(input.signal);
       if (leads.length >= MAX_EVIDENCE_ITEMS || lookups >= MAX_COMMENT_LOOKUPS) break;
       lookups += 1;
       const url = redditPermalink(post.permalink);
@@ -97,7 +102,7 @@ export async function loadRedditEvidence(input: {
         failed += 1;
         continue;
       }
-      const excerpt = await excerptForPost(post, comments);
+      const excerpt = await excerptForPost(post, comments, input.signal);
       if (!excerpt) {
         failed += 1;
         continue;
@@ -115,7 +120,8 @@ export async function loadRedditEvidence(input: {
       items: collected.items,
       failed: failed + collected.failed
     };
-  } catch {
+  } catch (error) {
+    if (isRunCancellation(error)) throw error;
     return { items: [], failed: 0 };
   }
 }
@@ -144,12 +150,14 @@ function usablePost(post: RedditPost, minScore: number, nowSeconds: number, maxA
 
 async function excerptForPost(
   post: RedditPost,
-  comments: (post: RedditPost) => Promise<RedditComment[]>
+  comments: (post: RedditPost, signal?: AbortSignal) => Promise<RedditComment[]>,
+  signal?: AbortSignal
 ): Promise<string> {
   try {
-    const best = bestComment(await comments(post));
+    const best = bestComment(await comments(post, signal));
     if (best) return best;
-  } catch {
+  } catch (error) {
+    if (isRunCancellation(error)) throw error;
     // The post body still stands when the comment listing fails.
   }
   return usableText(post.selftext) ? post.selftext : "";
@@ -192,11 +200,11 @@ function redditSearchUrl(query: string, subreddits: string[]): string {
 }
 
 async function defaultSearch(input: RedditSearchRequest): Promise<RedditPost[]> {
-  const response = await safeFetch(redditSearchUrl(input.query, input.subreddits), undefined, REDDIT_HEADERS);
+  const response = await safeFetch(redditSearchUrl(input.query, input.subreddits), input.signal, REDDIT_HEADERS);
   return parseRedditPosts(response.text);
 }
 
-async function defaultComments(post: RedditPost): Promise<RedditComment[]> {
+async function defaultComments(post: RedditPost, signal?: AbortSignal): Promise<RedditComment[]> {
   const page = redditPermalink(post.permalink);
   if (!page) return [];
   const url = new URL(page);
@@ -204,7 +212,7 @@ async function defaultComments(post: RedditPost): Promise<RedditComment[]> {
   url.searchParams.set("limit", "8");
   url.searchParams.set("sort", "top");
   url.searchParams.set("raw_json", "1");
-  const response = await safeFetch(url.toString(), undefined, REDDIT_HEADERS);
+  const response = await safeFetch(url.toString(), signal, REDDIT_HEADERS);
   return parseRedditComments(response.text);
 }
 

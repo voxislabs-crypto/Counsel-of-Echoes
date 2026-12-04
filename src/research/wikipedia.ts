@@ -1,18 +1,19 @@
+import { isRunCancellation, throwIfAborted } from "../providers/providerSignal.js";
 import { collectEvidenceItems, type EvidenceRetrieval } from "./collectEvidence.js";
 import { buildSourceQuery } from "./searchText.js";
 import { htmlToText, safeFetch } from "./safeFetch.js";
 import type { SearchLead, SearchProvider } from "./types.js";
 
 export type WikipediaClient = {
-  search?: (query: string) => Promise<SearchLead[]>;
-  excerpt?: (title: string) => Promise<string>;
+  search?: (query: string, signal?: AbortSignal) => Promise<SearchLead[]>;
+  excerpt?: (title: string, signal?: AbortSignal) => Promise<string>;
   now?: () => string;
 };
 
 const API_URL = "https://en.wikipedia.org/w/api.php";
 
 export const wikipediaSearch: SearchProvider = {
-  async search(query: string): Promise<SearchLead[]> {
+  async search(query: string, signal?: AbortSignal): Promise<SearchLead[]> {
     const url = new URL(API_URL);
     url.searchParams.set("action", "query");
     url.searchParams.set("list", "search");
@@ -21,7 +22,7 @@ export const wikipediaSearch: SearchProvider = {
     url.searchParams.set("format", "json");
     url.searchParams.set("utf8", "1");
 
-    const response = await safeFetch(url.toString());
+    const response = await safeFetch(url.toString(), signal);
     const body = JSON.parse(response.text) as {
       query?: {
         search?: Array<{ title?: string; snippet?: string }>;
@@ -43,7 +44,7 @@ export const wikipediaSearch: SearchProvider = {
   }
 };
 
-export async function fetchWikipediaExcerpt(title: string): Promise<string> {
+export async function fetchWikipediaExcerpt(title: string, signal?: AbortSignal): Promise<string> {
   const url = new URL(API_URL);
   url.searchParams.set("action", "query");
   url.searchParams.set("prop", "extracts");
@@ -54,7 +55,7 @@ export async function fetchWikipediaExcerpt(title: string): Promise<string> {
   url.searchParams.set("format", "json");
   url.searchParams.set("utf8", "1");
 
-  const response = await safeFetch(url.toString());
+  const response = await safeFetch(url.toString(), signal);
   const body = JSON.parse(response.text) as {
     query?: {
       pages?: Record<string, { extract?: string; missing?: string }>;
@@ -75,14 +76,18 @@ export async function fetchWikipediaExcerpt(title: string): Promise<string> {
 export async function loadWikipediaEvidence(
   query: string,
   client?: WikipediaClient,
-  claim?: string
+  claim?: string,
+  signal?: AbortSignal
 ): Promise<EvidenceRetrieval> {
+  throwIfAborted(signal);
   try {
-    const search = client?.search ?? ((value: string) => wikipediaSearch.search(value));
+    const search = client?.search ?? ((value: string, requestSignal?: AbortSignal) => wikipediaSearch.search(value, requestSignal));
     const excerpt = client?.excerpt ?? fetchWikipediaExcerpt;
-    const leads = await search(buildSourceQuery(query, claim));
-    return collectEvidenceItems(leads, "wikipedia", (lead) => excerpt(lead.title), client?.now);
-  } catch {
+    const leads = await search(buildSourceQuery(query, claim), signal);
+    throwIfAborted(signal);
+    return collectEvidenceItems(leads, "wikipedia", (lead) => excerpt(lead.title, signal), client?.now);
+  } catch (error) {
+    if (isRunCancellation(error)) throw error;
     return { items: [], failed: 0 };
   }
 }

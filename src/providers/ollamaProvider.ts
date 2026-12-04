@@ -50,6 +50,7 @@ export function createOllamaProvider(config: OllamaProviderConfig, modelOverride
     agentId: config.agentId,
     providerName: "ollama",
     modelName,
+    endpoint: config.baseUrl.replace(/\/$/, ""),
     mode: "ollama",
     propose: (input) => propose(config, modelName, input),
     critique: (input) => critique(config, modelName, input),

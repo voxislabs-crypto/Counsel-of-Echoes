@@ -172,6 +172,7 @@ export type RunRecord = {
     seatId: AgentId;
     providerId: string;
     modelId: string;
+    endpoint: string;
   }>;
   status: RunStatus;
   createdAt: string;

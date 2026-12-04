@@ -377,6 +377,7 @@ function fakeProvider(respond: () => Promise<string>): CouncilProvider {
     agentId: "gpt",
     providerName: "ollama",
     modelName: "llama3.1:8b",
+    endpoint: "mock",
     mode: "ollama",
     async propose() {
       throw new Error("proposal recovery must not examine a diff");

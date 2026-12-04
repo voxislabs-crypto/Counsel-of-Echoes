@@ -32,11 +32,19 @@ export function openProviderSignal(parent: AbortSignal | undefined, timeoutMs: n
   };
 }
 
-export function throwIfAborted(signal?: AbortSignal): void {
-  if (!signal?.aborted) return;
+export function runCancellationError(): Error {
   const error = new Error("Run cancelled.");
   error.name = "AbortError";
-  throw error;
+  return error;
+}
+
+export function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  throw runCancellationError();
+}
+
+export function isRunCancellation(error: unknown): boolean {
+  return error instanceof Error && (error.name === "AbortError" || error.message === "Run cancelled.");
 }
 
 export function isProviderAbort(error: unknown): boolean {

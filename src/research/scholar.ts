@@ -1,3 +1,4 @@
+import { isRunCancellation, throwIfAborted } from "../providers/providerSignal.js";
 import { collectEvidenceItems, MAX_EVIDENCE_ITEMS, type EvidenceRetrieval } from "./collectEvidence.js";
 import { buildSourceQuery } from "./searchText.js";
 import { safeFetch } from "./safeFetch.js";
@@ -22,6 +23,7 @@ export type ScholarPaper = {
 
 export type ScholarSearchRequest = {
   query: string;
+  signal?: AbortSignal;
 };
 
 export type ScholarClient = {
@@ -38,13 +40,16 @@ export async function loadScholarEvidence(input: {
   query: string;
   claim?: string;
   client?: ScholarClient;
+  signal?: AbortSignal;
 }): Promise<EvidenceRetrieval> {
   try {
+    throwIfAborted(input.signal);
     const query = buildScholarSearchText(input.query, input.claim);
     if (!query) return { items: [], failed: 0 };
 
     const search = input.client?.search ?? defaultSearch;
-    const papers = await search({ query });
+    const papers = await search({ query, signal: input.signal });
+    throwIfAborted(input.signal);
     const chosen = rankPapers(papers).slice(0, MAX_EVIDENCE_ITEMS);
     const nowIso = input.client?.now?.() ?? new Date().toISOString();
     const leads: SearchLead[] = [];
@@ -73,7 +78,8 @@ export async function loadScholarEvidence(input: {
       items: collected.items,
       failed: failed + collected.failed
     };
-  } catch {
+  } catch (error) {
+    if (isRunCancellation(error)) throw error;
     return { items: [], failed: 0 };
   }
 }
@@ -113,7 +119,7 @@ function defaultSearch(input: ScholarSearchRequest): Promise<ScholarPaper[]> {
   url.searchParams.set("query", input.query);
   url.searchParams.set("limit", "10");
   url.searchParams.set("fields", "paperId,title,abstract,url,externalIds,citationCount,year");
-  return safeFetch(url.toString(), undefined, SCHOLAR_HEADERS).then((response) => parseScholarPapers(response.text));
+  return safeFetch(url.toString(), input.signal, SCHOLAR_HEADERS).then((response) => parseScholarPapers(response.text));
 }
 
 function parseScholarPapers(text: string): ScholarPaper[] {

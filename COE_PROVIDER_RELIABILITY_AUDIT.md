@@ -3,7 +3,7 @@
 **Audit date:** 2026-12-04  
 **Scope:** Read-only audit of `provider-apis-hardening-followup` at `772089a1651f607dea1b88b66b36d1d3d2fdd4be`.  
 **Outcome:** No source files or Git refs were changed. This report is the only requested deliverable.  
-**Remediation:** Findings 1–3 are addressed after `d742803` in section 11. Sections 1–10 record the pre-change audit and are unchanged.
+**Remediation:** Findings 1–3 are addressed after `d742803` in section 11. Section 12 records the later run-lifecycle milestone. Sections 1–10 record the pre-change audit and are unchanged.
 
 ## 1. Executive summary
 
@@ -214,6 +214,8 @@ No OpenAI, Anthropic, xAI, or Ollama endpoint was called. The new coverage uses 
 
 ### Remaining limitations
 
+Section 12 records the later lifecycle milestone. It closes the seat-binding, snapshot endpoint, browser disconnect, research signal, Voxis context signal, and fake-server items in this list. The list itself stays as the record of `173eec5`.
+
 - One configured legacy live key can now make a live call. The previous path would have stayed on mocks.
 - Ollama chat is still a 600-second `stream: false` request with one transient retry. Live council calls time out at 120 seconds and are not retried.
 - `proposal.delta` is still post-response chunking. Provider-token streaming was not added.
@@ -224,4 +226,39 @@ No OpenAI, Anthropic, xAI, or Ollama endpoint was called. The new coverage uses 
 - The Voxis context fetch keeps its own short timeout and is not attached to the run signal.
 - A non-abort synthesis failure still completes through the heuristic judge.
 - Full vendor fake-server certification, multi-user auth, the Dynamic Competence Controller, and Vision integration were not part of this change.
+- Forge is not started by a verdict.
+
+## 12. Run lifecycle completion
+
+**Date:** 2026-12-04  
+**Branch:** `provider-run-lifecycle`, based on `173eec5`.  
+**Scope:** Propagate run cancellation into research HTTP and Voxis context retrieval, abort a chamber run only after the last browser subscriber's grace expires, make seat-binding saves atomic, record the non-secret endpoint on the run snapshot, and certify council calls with local fake servers. The heuristic judge, Ollama timeout, vote math, Dynamic Competence Controller, and Vision integration were not changed.
+
+### Decisions
+
+- A run abort now reaches Wikipedia, Reddit, and Semantic Scholar fetches. `safeFetch` reports a caller abort as `Run cancelled.` and a research timeout as `Fetch timed out`. Cancellation is rethrown. An ordinary adapter failure or timeout still returns an empty bundle and does not by itself fail the run. Mock research still uses fixtures.
+- Voxis context retrieval uses the same run signal. A caller abort fails the run as `Run cancelled.` and does not start proposals. A down sidecar or the sidecar's own timeout still returns empty context and the run continues. `writeRound` stays on its own short timeout and is not part of this cancellation path.
+- Closing a chamber socket drops that subscriber only. If it was the last subscriber of a pending or running run, a 20-second grace starts. Resubscribing to the same run clears the grace. When the grace expires and the run is still pending or running, that run is aborted through its own controller. Eval runs, conversation runs, and any run that never had a browser subscriber are left alone. Switching a socket from one run to another unsubscribes the previous run.
+- Seat-binding `save()` parses first, writes a mode `0600` temporary file, syncs, renames, and only then publishes the new assignments in memory. A failed write or replacement leaves the previous assignments in memory and on disk. Overlapping saves are serialized. The provider registry store is unchanged.
+- `configurationSnapshot` copies each seat's provider endpoint at run start. The value is not an API key. A later settings change does not rewrite that run's snapshot.
+
+### Validation
+
+Command: `node --import tsx --test` on the `src/**/*.test.ts` and `public/**/*.test.mjs` files.  
+Result: **225 passed, 0 failed, 0 skipped.**
+
+Command: `npm run build` (`tsc -p tsconfig.json`).  
+Result: **exit 0.**
+
+OpenAI-compatible, Anthropic, and Ollama propose calls were exercised against local fake servers on `127.0.0.1`, including HTTP failure and abort. No paid vendor call and no real Ollama process was used.
+
+### Remaining limitations
+
+- One configured legacy live key can still make a live call.
+- Ollama chat is still a 600-second `stream: false` request with one transient retry. Live council calls time out at 120 seconds and are not retried.
+- `proposal.delta` is still post-response chunking.
+- The snapshot has no config version.
+- Voxis `writeRound` is still outside the run abort signal.
+- A non-abort synthesis failure still completes through the heuristic judge. `synthesis.fallback` remains the measurement point.
+- Multi-user auth, the Dynamic Competence Controller, and Vision integration were not started.
 - Forge is not started by a verdict.

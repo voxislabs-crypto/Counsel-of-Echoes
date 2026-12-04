@@ -14,7 +14,7 @@ export type SourceClients = {
 export type SeatSourceAdapter = {
   seat: "gpt" | "claude" | "grok";
   sourceKind: SourceKind;
-  retrieve(query: string, clients?: SourceClients, claim?: string): Promise<EvidenceRetrieval>;
+  retrieve(query: string, clients?: SourceClients, claim?: string, signal?: AbortSignal): Promise<EvidenceRetrieval>;
 };
 
 // The Strategist reads Wikipedia, the Analyst reads Semantic Scholar,
@@ -22,24 +22,24 @@ export type SeatSourceAdapter = {
 export const strategistSource: SeatSourceAdapter = {
   seat: "gpt",
   sourceKind: "wikipedia",
-  retrieve(query, clients, claim) {
-    return loadWikipediaEvidence(query, clients?.wikipedia, claim);
+  retrieve(query, clients, claim, signal) {
+    return loadWikipediaEvidence(query, clients?.wikipedia, claim, signal);
   }
 };
 
 export const analystSource: SeatSourceAdapter = {
   seat: "claude",
   sourceKind: "scholar",
-  retrieve(query, clients, claim) {
-    return loadScholarEvidence({ query, claim, client: clients?.scholar });
+  retrieve(query, clients, claim, signal) {
+    return loadScholarEvidence({ query, claim, client: clients?.scholar, signal });
   }
 };
 
 export const gremlinSource: SeatSourceAdapter = {
   seat: "grok",
   sourceKind: "reddit",
-  retrieve(query, clients, claim) {
-    return loadRedditEvidence({ query, claim, client: clients?.reddit });
+  retrieve(query, clients, claim, signal) {
+    return loadRedditEvidence({ query, claim, client: clients?.reddit, signal });
   }
 };
 

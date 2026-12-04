@@ -1,4 +1,5 @@
 import type { AgentId } from "../core/agents.js";
+import { isRunCancellation, openProviderSignal, runCancellationError, throwIfAborted } from "./providerSignal.js";
 
 export type VoxisContextConfig = {
   voxisContext: boolean;
@@ -25,7 +26,7 @@ export type VoxisWriteResult = {
 };
 
 export type VoxisContextClient = {
-  fetchSeatContext(seatId: AgentId, topic: string): Promise<string>;
+  fetchSeatContext(seatId: AgentId, topic: string, signal?: AbortSignal): Promise<string>;
   writeRound(input: VoxisRoundWrite): Promise<VoxisWriteResult>;
 };
 
@@ -39,9 +40,11 @@ export function createVoxisContextClient(config: VoxisContextConfig): VoxisConte
   const baseUrl = config.voxisUrl.replace(/\/$/, "");
 
   return {
-    async fetchSeatContext(seatId, topic) {
+    async fetchSeatContext(seatId, topic, signal) {
+      throwIfAborted(signal);
       if (!config.voxisContext) return "";
 
+      const opened = openProviderSignal(signal, config.voxisTimeoutMs);
       try {
         const response = await fetch(`${baseUrl}/api/internal/context`, {
           method: "POST",
@@ -51,15 +54,21 @@ export function createVoxisContextClient(config: VoxisContextConfig): VoxisConte
             topic: topic.slice(0, 500),
             maxChars: config.voxisMaxChars
           }),
-          signal: AbortSignal.timeout(config.voxisTimeoutMs)
+          signal: opened.signal
         });
 
+        if (signal?.aborted) throw runCancellationError();
         if (!response.ok) return "";
 
         const body = await response.json() as { context?: unknown };
+        if (signal?.aborted) throw runCancellationError();
         return String(body.context || "").trim().slice(0, config.voxisMaxChars);
-      } catch {
+      } catch (error) {
+        if (signal?.aborted) throw runCancellationError();
+        if (error instanceof Error && error.message === "Run cancelled.") throw error;
         return "";
+      } finally {
+        opened.close();
       }
     },
 
@@ -95,8 +104,10 @@ export async function loadSeatContexts(
   client: VoxisContextClient,
   agentIds: AgentId[],
   topic: string,
-  enabled: boolean
+  enabled: boolean,
+  signal?: AbortSignal
 ): Promise<Map<AgentId, string>> {
+  throwIfAborted(signal);
   const contexts = new Map<AgentId, string>();
 
   if (!enabled) {
@@ -104,14 +115,17 @@ export async function loadSeatContexts(
     return contexts;
   }
 
-  await Promise.all(agentIds.map(async (agentId) => {
+  const loaded = await Promise.all(agentIds.map(async (agentId) => {
     try {
-      contexts.set(agentId, await client.fetchSeatContext(agentId, topic));
-    } catch {
-      contexts.set(agentId, "");
+      const text = await client.fetchSeatContext(agentId, topic, signal);
+      return [agentId, text] as const;
+    } catch (error) {
+      if (signal?.aborted || isRunCancellation(error)) throw error;
+      return [agentId, ""] as const;
     }
   }));
-
+  for (const [agentId, text] of loaded) contexts.set(agentId, text);
+  throwIfAborted(signal);
   return contexts;
 }
 
