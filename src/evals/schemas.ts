@@ -56,7 +56,8 @@ export const evalCaseResultSchema = z.object({
   winner: z.enum(["council", "baseline", "tie"]),
   rationale: z.string().min(1),
   routerAudit: z.object({
-    action: z.enum(["converse", "offer", "deliberate", "needs_question"]),
+    action: z.enum(["converse", "offer", "deliberate", "needs_question", "research"]),
+    outcome: z.enum(["respond", "clarify", "research", "offer", "deliberate"]).optional(),
     reason: z.string().min(1).max(300),
     aligned: z.boolean()
   }).optional(),

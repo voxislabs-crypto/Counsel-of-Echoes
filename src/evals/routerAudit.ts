@@ -1,7 +1,15 @@
-import { routeTurn, type RouteDecision } from "../conversation/router.js";
+import {
+  decideCompetence,
+  readCompetencePolicy,
+  scoreCompetence,
+  type CompetenceAction,
+  type CompetenceOutcome
+} from "../conversation/competence.js";
+import { readRouterMode } from "../conversation/router.js";
 
 export type RouterAudit = {
-  action: RouteDecision["action"];
+  action: CompetenceAction;
+  outcome: CompetenceOutcome;
   reason: string;
   aligned: boolean;
 };
@@ -9,22 +17,24 @@ export type RouterAudit = {
 export function auditRouterDecision(
   question: string,
   context: string,
-  winner: "council" | "baseline" | "tie"
+  winner: "council" | "baseline" | "tie",
+  env: NodeJS.ProcessEnv = process.env
 ): RouterAudit {
-  const decision = routeTurn({
+  const decision = decideCompetence({
     text: [question, context].filter(Boolean).join("\n"),
     pendingQuestion: null,
-    history: []
+    pendingResearch: false,
+    history: [],
+    mode: readRouterMode(env.COE_CONVERSATION_ROUTER),
+    policy: readCompetencePolicy(env.COE_COMPETENCE)
   });
+  if (!decision.outcome) {
+    throw new Error("routerAudit.outcome is required on write.");
+  }
   return {
     action: decision.action,
+    outcome: decision.outcome,
     reason: decision.reason,
-    aligned: decisionAligns(decision.action, winner)
+    aligned: scoreCompetence(decision.outcome, winner)
   };
-}
-
-function decisionAligns(action: RouteDecision["action"], winner: "council" | "baseline" | "tie"): boolean {
-  if (action === "needs_question") return false;
-  if (winner === "council") return action === "offer" || action === "deliberate";
-  return action === "converse" || action === "offer";
 }

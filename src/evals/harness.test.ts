@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { scoreCompetence } from "../conversation/competence.js";
 import { assignBlindReview, applyBlindScores } from "./review.js";
 import { compareSuites } from "./regression.js";
 import { auditRouterDecision } from "./routerAudit.js";
-import type { EvalSuiteResult } from "./schemas.js";
+import { evalCaseResultSchema, type EvalSuiteResult } from "./schemas.js";
 
 test("blind review hides which answer is the council until the scores are stored by position", () => {
   const review = assignBlindReview("case-a", "Council answer.", "Baseline answer.");
@@ -39,6 +40,63 @@ test("router alignment treats an offer as a confirm and a silent council win as 
     "baseline"
   );
   assert.equal(quietBaseline.aligned, true);
+});
+
+test("factual fixtures research a prefixed lookup and answer a moon landing", () => {
+  const context = "Use only the retrieved evidence. Do not invent a measurement, date, or symbol.";
+  for (const winner of ["council", "baseline"] as const) {
+    const everest = auditRouterDecision(
+      "What is the official height of Mount Everest, and which mountain range is it in?",
+      context,
+      winner
+    );
+    assert.equal(everest.outcome, "research");
+    assert.equal(everest.aligned, scoreCompetence("respond", winner));
+  }
+
+  const gold = auditRouterDecision(
+    "What is the chemical symbol for gold, and what is its atomic number?",
+    context,
+    "council"
+  );
+  assert.equal(gold.outcome, "research");
+
+  const moon = auditRouterDecision(
+    "In what year was the first crewed Moon landing, and who was the first person to walk on the Moon?",
+    context,
+    "council"
+  );
+  assert.equal(moon.outcome, "respond");
+});
+
+test("explicit-only answers a tradeoff instead of offering or researching", () => {
+  const decision = auditRouterDecision(
+    "Should we keep the queue or switch to a log, and what tradeoffs matter?",
+    "",
+    "council",
+    { COE_CONVERSATION_ROUTER: "explicit-only" }
+  );
+  assert.equal(decision.outcome, "respond");
+  assert.notEqual(decision.outcome, "offer");
+  assert.notEqual(decision.outcome, "research");
+});
+
+test("an old router audit without an outcome still parses", () => {
+  const oldAudit = evalCaseResultSchema.shape.routerAudit.parse({
+    action: "converse",
+    reason: "Ordinary conversation.",
+    aligned: true
+  });
+  assert.equal(oldAudit?.outcome, undefined);
+
+  const researched = evalCaseResultSchema.shape.routerAudit.parse({
+    action: "research",
+    reason: "Factual lookup. One evidence bundle, then the conversation model.",
+    aligned: false,
+    outcome: "research"
+  });
+  assert.equal(researched?.action, "research");
+  assert.equal(researched?.outcome, "research");
 });
 
 test("regression compares a new suite with the previous one by case id", () => {
