@@ -51,6 +51,7 @@ export const agentProfiles: Record<AgentId, AgentProfile> = {
   }
 };
 
-export function getEnabledAgentIds(includeVoxis: boolean): AgentId[] {
-  return includeVoxis ? ["gpt", "claude", "grok", "voxis"] : ["gpt", "claude", "grok"];
+// The flag is retained for older callers. It cannot add Voxis to the council.
+export function getEnabledAgentIds(_includeVoxis = false): AgentId[] {
+  return ["gpt", "claude", "grok"];
 }

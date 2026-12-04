@@ -1,4 +1,4 @@
-import { agentProfiles, getEnabledAgentIds } from "../core/agents.js";
+import { agentProfiles } from "../core/agents.js";
 import type { AgentId } from "../core/agents.js";
 import type { CouncilProvider, ProviderMode } from "./types.js";
 import { LiveProvider } from "./liveProvider.js";
@@ -7,11 +7,12 @@ import { createOllamaProvider } from "./ollamaProvider.js";
 import { ProviderRegistry } from "./registry.js";
 import type { SeatBinding } from "./seatBindings.js";
 
-const ollamaSeats = ["gpt", "claude", "grok"] as const;
+const councilSeats = ["gpt", "claude", "grok"] as const;
 
 export type RuntimeConfig = {
   port: number;
   providerMode: ProviderMode;
+  // Retained for configuration compatibility. It does not add a council seat.
   includeVoxis: boolean;
   ollamaUrl: string;
   openAiKey?: string;
@@ -55,57 +56,23 @@ export function readProviderMode(value: string | undefined): ProviderMode {
 
 export function createProviders(config: RuntimeConfig, modeOverride?: ProviderMode): CouncilProvider[] {
   const mode = modeOverride ?? config.providerMode;
-  const enabledAgents = getEnabledAgentIds(config.includeVoxis);
 
   if (mode === "ollama") {
-    // Three local seats only. Voxis stays out so the machine is not running four inferences at once.
-    return ollamaSeats.map((agentId) => createOllamaProvider({
+    // Three local seats only. Voxis stays a context supplier, not a fourth inference.
+    return assertCouncilSeats(councilSeats.map((agentId) => createOllamaProvider({
       agentId,
       baseUrl: config.ollamaUrl,
       systemPrompt: seatSystemPrompt(agentId)
-    }));
+    })));
   }
 
   if (mode === "live") {
-    const liveProviders: CouncilProvider[] = [];
-
-    if (enabledAgents.includes("gpt") && config.openAiKey) {
-      liveProviders.push(new LiveProvider({
-        kind: "openai",
-        apiKey: config.openAiKey,
-        modelName: config.openAiModel,
-        agentId: "gpt"
-      }));
-    }
-
-    if (enabledAgents.includes("claude") && config.anthropicKey) {
-      liveProviders.push(new LiveProvider({
-        kind: "anthropic",
-        apiKey: config.anthropicKey,
-        modelName: config.anthropicModel,
-        agentId: "claude"
-      }));
-    }
-
-    if (enabledAgents.includes("grok") && config.xAiKey) {
-      liveProviders.push(new LiveProvider({
-        kind: "xai",
-        apiKey: config.xAiKey,
-        modelName: config.xAiModel,
-        agentId: "grok"
-      }));
-    }
-
-    if (enabledAgents.includes("voxis")) {
-      liveProviders.push(new MockProvider("voxis"));
-    }
-
-    if (liveProviders.length >= 2) {
-      return liveProviders;
-    }
+    // A missing legacy key keeps that reasoning seat and uses its mock adapter.
+    // Two configured keys used to return only those two providers.
+    return assertCouncilSeats(councilSeats.map((agentId) => liveProviderFor(config, agentId) ?? new MockProvider(agentId)));
   }
 
-  return enabledAgents.map((agentId) => new MockProvider(agentId));
+  return assertCouncilSeats(councilSeats.map((agentId) => new MockProvider(agentId)));
 }
 
 export function createProviderForAgent(
@@ -147,8 +114,42 @@ export function createBoundProviders(
     });
   });
 
-  if (config.includeVoxis && providers.some((provider) => provider.mode !== "ollama")) {
-    providers.push(new MockProvider("voxis"));
+  return assertCouncilSeats(providers);
+}
+
+function liveProviderFor(config: RuntimeConfig, agentId: (typeof councilSeats)[number]): LiveProvider | undefined {
+  if (agentId === "gpt" && config.openAiKey) {
+    return new LiveProvider({
+      kind: "openai",
+      apiKey: config.openAiKey,
+      modelName: config.openAiModel,
+      agentId
+    });
+  }
+  if (agentId === "claude" && config.anthropicKey) {
+    return new LiveProvider({
+      kind: "anthropic",
+      apiKey: config.anthropicKey,
+      modelName: config.anthropicModel,
+      agentId
+    });
+  }
+  if (agentId === "grok" && config.xAiKey) {
+    return new LiveProvider({
+      kind: "xai",
+      apiKey: config.xAiKey,
+      modelName: config.xAiModel,
+      agentId
+    });
+  }
+  return undefined;
+}
+
+function assertCouncilSeats(providers: CouncilProvider[]): CouncilProvider[] {
+  const ids = providers.map((provider) => provider.agentId);
+  const missing = councilSeats.filter((seatId) => !ids.includes(seatId));
+  if (providers.length !== councilSeats.length || missing.length > 0 || ids.includes("voxis")) {
+    throw new Error("The council must run exactly the three reasoning seats.");
   }
   return providers;
 }
@@ -158,7 +159,7 @@ export function providerModeFor(providers: CouncilProvider[]): ProviderMode {
   return providers.every((provider) => provider.mode === "mock") ? "mock" : "live";
 }
 
-function seatSystemPrompt(agentId: (typeof ollamaSeats)[number]): string {
+function seatSystemPrompt(agentId: (typeof councilSeats)[number]): string {
   const profile = agentProfiles[agentId];
   const voice = agentId === "grok"
     ? " Tone: direct, impatient, sarcastic, and brutally honest. Cut bullshit and refuse analysis paralysis."

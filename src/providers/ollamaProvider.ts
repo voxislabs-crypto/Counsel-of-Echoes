@@ -54,14 +54,15 @@ export function createOllamaProvider(config: OllamaProviderConfig, modelOverride
     propose: (input) => propose(config, modelName, input),
     critique: (input) => critique(config, modelName, input),
     synthesize: (input) => synthesize(config, modelName, input),
-    respond: (prompt) => respondWithContract(config, modelName, prompt)
+    respond: (prompt, signal) => respondWithContract(config, modelName, prompt, signal)
   };
 }
 
 async function respondWithContract(
   config: OllamaProviderConfig,
   modelName: string,
-  prompt: string
+  prompt: string,
+  signal?: AbortSignal
 ): Promise<string> {
   const endpoint = `${config.baseUrl.replace(/\/$/, "")}/api/chat`;
   return requestOllamaChat(endpoint, {
@@ -79,15 +80,15 @@ async function respondWithContract(
       temperature: 0.4,
       num_ctx: OLLAMA_NUM_CTX
     }
-  });
+  }, undefined, signal);
 }
 
 async function propose(config: OllamaProviderConfig, modelName: string, input: ProposalInput): Promise<Proposal> {
   try {
     const systemPrompt = composeSeatPrompt(config.systemPrompt, input.voxisContext);
-    const raw = await chat(config, modelName, systemPrompt, buildProposalPrompt(config.agentId, input));
+    const raw = await chat(config, modelName, systemPrompt, buildProposalPrompt(config.agentId, input), input.signal);
     return await recoverProposal(config.agentId, modelName, raw, async (request) => {
-      return chat(config, modelName, systemPrompt, request.prompt);
+      return chat(config, modelName, systemPrompt, request.prompt, input.signal);
     }, {
       question: input.question,
       onTrace: input.onOutputTrace
@@ -228,7 +229,7 @@ export function buildCritiquePrompt(input: CritiqueInput): string {
 }
 
 async function critique(config: OllamaProviderConfig, modelName: string, input: CritiqueInput): Promise<Critique> {
-  const raw = await chat(config, modelName, config.systemPrompt, buildCritiquePrompt(input));
+  const raw = await chat(config, modelName, config.systemPrompt, buildCritiquePrompt(input), input.signal);
 
   try {
     return await recoverCritique(config.agentId, modelName, raw, {
@@ -240,7 +241,7 @@ async function critique(config: OllamaProviderConfig, modelName: string, input: 
       targetAgentId: input.target.agentId,
       question: input.question,
       onTrace: input.onOutputTrace
-    }, async (request) => chat(config, modelName, config.systemPrompt, request.prompt));
+    }, async (request) => chat(config, modelName, config.systemPrompt, request.prompt, input.signal));
   } catch (error) {
     if (error instanceof StructuredOutputError) throw error;
     const message = error instanceof Error ? error.message : String(error);
@@ -271,7 +272,7 @@ export function buildSynthesisPrompt(input: SynthesisInput): string {
 }
 
 async function synthesize(config: OllamaProviderConfig, modelName: string, input: SynthesisInput): Promise<Synthesis> {
-  const raw = await chat(config, modelName, config.systemPrompt, buildSynthesisPrompt(input));
+  const raw = await chat(config, modelName, config.systemPrompt, buildSynthesisPrompt(input), input.signal);
 
   return synthesisSchema.parse(raw);
 }
@@ -280,7 +281,8 @@ async function chat(
   config: OllamaProviderConfig,
   modelName: string,
   systemPrompt: string,
-  user: string
+  user: string,
+  signal?: AbortSignal
 ): Promise<Record<string, unknown>> {
   const endpoint = `${config.baseUrl.replace(/\/$/, "")}/api/chat`;
   const content = await requestOllamaChat(endpoint, {
@@ -295,7 +297,7 @@ async function chat(
       temperature: 0.4,
       num_ctx: OLLAMA_NUM_CTX
     }
-  });
+  }, undefined, signal);
 
   return parseJsonObject(content);
 }

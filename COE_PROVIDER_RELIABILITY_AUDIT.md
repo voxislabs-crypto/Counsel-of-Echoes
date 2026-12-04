@@ -2,7 +2,8 @@
 
 **Audit date:** 2026-12-04  
 **Scope:** Read-only audit of `provider-apis-hardening-followup` at `772089a1651f607dea1b88b66b36d1d3d2fdd4be`.  
-**Outcome:** No source files or Git refs were changed. This report is the only requested deliverable.
+**Outcome:** No source files or Git refs were changed. This report is the only requested deliverable.  
+**Remediation:** Findings 1–3 are addressed after `d742803` in section 11. Sections 1–10 record the pre-change audit and are unchanged.
 
 ## 1. Executive summary
 
@@ -183,3 +184,44 @@ The command covered all `src/providers/*.test.ts`, all `src/server/*.test.ts`, `
 **C. Provider layer has architectural or security defects requiring investigation.**
 
 Evidence: all six implementation commits are present, branch/worktree state is clean and synchronized, the focused suite passes 79/79, and the build succeeds. Nevertheless, the `COE_INCLUDE_VOXIS` code path can make Voxis a fourth Council participant, while legacy live mode can run only two providers. Those violate the stated seat boundary. Missing Council cancellation and explicit live request timeouts further prevent reliability certification. Do not proceed to the Dynamic Competence Controller until the seat invariant is resolved and the remaining reliability gaps are explicitly accepted or remediated.
+
+## 11. Remediation of findings 1–3
+
+**Date:** 2026-12-04  
+**Baseline:** `d742803` (`docs: add provider reliability audit`), which records the read-only audit of `772089a`.  
+**Scope:** Three-seat integrity, one execution contract for mock / legacy live / Ollama / saved bindings, and an explicit run lifecycle. The Dynamic Competence Controller and Vision integration were not started. Defects 4–8 in section 8 were not remediated.
+
+### Decisions
+
+- Every council constructor returns the reasoning seats `gpt`, `claude`, and `grok`. `createProviders()` returns them in that order. `createBoundProviders()` keeps the saved binding order, because critique rotation is index-based. `assertCouncilSeats()` rejects any other length or a `voxis` provider.
+- `includeVoxis` / `COE_INCLUDE_VOXIS` remains on the runtime config for compatibility and is still returned by `GET /api/config`. It does not add a provider. `getEnabledAgentIds()` also returns only the three reasoning seats. The Voxis profile remains available to the sidecar and is not rendered as a reasoning card.
+- A legacy live seat with a key is a `LiveProvider`. A missing key is a `MockProvider` for that same seat. Zero keys produce three mocks. One key now produces one live provider and two mocks. That is a behavior change: the old `>= 2` rule kept a one-key configuration entirely on mocks, so a single configured key can now spend a live call. Two keys produce two live providers plus a mock of the missing reasoning seat, instead of a two-seat live council. Three keys produce three live providers.
+- `COE_BASELINE_AGENT=voxis` can still name the eval baseline. That value is not a council seat.
+- Live council calls use a 120-second timeout, the same budget as conversation completion. The timer is cleared when the call settles. A caller abort is reported as aborted. A timeout is reported as timed out. Ollama chat stays at 600 seconds, `stream: false`, with one retry on a transient fetch or timeout. A caller `AbortError` is not retried and is not rewritten as the 600-second timeout.
+- Cancellation is explicit: `POST /api/runs/:runId/cancel`, behind the existing local Origin and `X-COE-CSRF: 1` checks. Each run has its own `AbortController`, registered before `execute` is launched and removed in `finally` only when it is still that run's controller. The run status stays `failed` with the message `Run cancelled.` A second cancel, an unknown id, or a finished run returns 409.
+- Sibling seat failure still uses settled tasks. It does not abort the other seats. Sequential Ollama checks the run signal before starting the next seat. A judge abort or provider timeout fails the run and does not emit `synthesis.fallback`. Invalid judge output still uses `buildHeuristicJudgeSynthesis`. WebSocket disconnect only drops the subscriber.
+- `CouncilProvider.respond(prompt, signal?)` keeps the one-argument Forge call working. A chamber verdict does not start Forge.
+
+### Validation
+
+Command: `node --import tsx --test` on the 39 `src/**/*.test.ts` and `public/**/*.test.mjs` files.  
+Result: **200 passed, 0 failed, 0 skipped.**
+
+Command: `npm run build` (`tsc -p tsconfig.json`).  
+Result: **exit 0.**
+
+No OpenAI, Anthropic, xAI, or Ollama endpoint was called. The new coverage uses injected providers, a fake `fetch`, and a local HTTP stub.
+
+### Remaining limitations
+
+- One configured legacy live key can now make a live call. The previous path would have stayed on mocks.
+- Ollama chat is still a 600-second `stream: false` request with one transient retry. Live council calls time out at 120 seconds and are not retried.
+- `proposal.delta` is still post-response chunking. Provider-token streaming was not added.
+- Seat-binding `save()` still updates memory before the file write and is not atomic.
+- The run snapshot still records seat, provider, and model, and still omits the endpoint and a config version.
+- Disconnecting the browser does not cancel a run.
+- In-flight research HTTP is not attached to the run signal. The next stage checks the signal after `gatherForRun` returns.
+- The Voxis context fetch keeps its own short timeout and is not attached to the run signal.
+- A non-abort synthesis failure still completes through the heuristic judge.
+- Full vendor fake-server certification, multi-user auth, the Dynamic Competence Controller, and Vision integration were not part of this change.
+- Forge is not started by a verdict.

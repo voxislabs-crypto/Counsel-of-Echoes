@@ -12,6 +12,7 @@ import { buildHeuristicJudgeSynthesis, buildResolutionTrace } from "./judge.js";
 import { settleSeatTasks } from "./proposalStage.js";
 import { outputFailurePayload, type OutputTrace } from "../providers/outputRecovery.js";
 import type { CouncilProvider, ProviderMode } from "../providers/types.js";
+import { isProviderAbort, throwIfAborted } from "../providers/providerSignal.js";
 import { createBoundProviders, createProviders, providerModeFor, type RuntimeConfig } from "../providers/index.js";
 import type { ProviderRegistry } from "../providers/registry.js";
 import type { SeatBindingStore } from "../providers/seatBindings.js";
@@ -34,15 +35,24 @@ function contextForSeat(request: RunRequest, agentId: string): string {
 
 export class CouncilService {
   private readonly voxis: VoxisContextClient;
+  private readonly runControllers = new Map<string, AbortController>();
 
   constructor(
     private readonly store: RunStore,
     private readonly config: RuntimeConfig,
     voxis: VoxisContextClient = createVoxisContextClient(config),
     private readonly providerRegistry?: ProviderRegistry,
-    private readonly seatBindings?: SeatBindingStore
+    private readonly seatBindings?: SeatBindingStore,
+    private readonly providerSource?: (mode?: ProviderMode) => CouncilProvider[]
   ) {
     this.voxis = voxis;
+  }
+
+  cancelRun(runId: string): boolean {
+    const controller = this.runControllers.get(runId);
+    if (!controller || controller.signal.aborted) return false;
+    controller.abort();
+    return true;
   }
 
   async startRun(input: unknown): Promise<{ runId: string; mode: ProviderMode; agents: AgentId[] }> {
@@ -51,19 +61,25 @@ export class CouncilService {
     const mode = providerModeFor(providers);
     const snapshot = configurationSnapshot(providers);
     const record = this.store.createRun({ ...request, mode }, snapshot);
+    const controller = this.beginRun(record.runId);
 
-    await this.store.appendEvent(record.runId, {
-      runId: record.runId,
-      type: "run.started",
-      payload: {
-        question: request.question,
-        context: request.context,
-        requestedMode: request.mode ?? this.config.providerMode,
-        configurationSnapshot: snapshot
-      }
-    });
+    try {
+      await this.store.appendEvent(record.runId, {
+        runId: record.runId,
+        type: "run.started",
+        payload: {
+          question: request.question,
+          context: request.context,
+          requestedMode: request.mode ?? this.config.providerMode,
+          configurationSnapshot: snapshot
+        }
+      });
+    } catch (error) {
+      this.finishRun(record.runId, controller);
+      throw error;
+    }
 
-    void this.execute(record.runId, request, providers, mode);
+    void this.execute(record.runId, request, providers, mode, controller.signal, controller);
 
     return {
       runId: record.runId,
@@ -78,28 +94,48 @@ export class CouncilService {
     const mode = providerModeFor(providers);
     const snapshot = configurationSnapshot(providers);
     const record = this.store.createRun({ ...request, mode }, snapshot);
+    const controller = this.beginRun(record.runId);
 
-    await this.store.appendEvent(record.runId, {
-      runId: record.runId,
-      type: "run.started",
-      payload: {
-        question: request.question,
-        context: request.context,
-        requestedMode: request.mode ?? this.config.providerMode,
-        configurationSnapshot: snapshot
-      }
-    });
+    try {
+      await this.store.appendEvent(record.runId, {
+        runId: record.runId,
+        type: "run.started",
+        payload: {
+          question: request.question,
+          context: request.context,
+          requestedMode: request.mode ?? this.config.providerMode,
+          configurationSnapshot: snapshot
+        }
+      });
+    } catch (error) {
+      this.finishRun(record.runId, controller);
+      throw error;
+    }
 
-    await this.execute(record.runId, request, providers, mode);
+    await this.execute(record.runId, request, providers, mode, controller.signal, controller);
 
     return this.store.getRun(record.runId) ?? record;
+  }
+
+  private beginRun(runId: string): AbortController {
+    const controller = new AbortController();
+    this.runControllers.set(runId, controller);
+    return controller;
+  }
+
+  private finishRun(runId: string, controller: AbortController): void {
+    if (this.runControllers.get(runId) === controller) {
+      this.runControllers.delete(runId);
+    }
   }
 
   private async execute(
     runId: string,
     request: RunRequest,
     providers: CouncilProvider[],
-    mode: ProviderMode
+    mode: ProviderMode,
+    signal: AbortSignal,
+    controller: AbortController
   ): Promise<void> {
     try {
       await this.store.setStatus(runId, "running");
@@ -125,6 +161,7 @@ export class CouncilService {
         topic,
         mode === "ollama" && this.config.voxisContext
       );
+      throwIfAborted(signal);
 
       if (mode === "ollama") {
         await this.store.appendEvent(runId, {
@@ -145,6 +182,7 @@ export class CouncilService {
           agentId: provider.agentId,
           modelName: provider.modelName,
           run: async () => {
+            throwIfAborted(signal);
             const voxisContext = voxisContexts.get(provider.agentId) || "";
             await this.store.appendEvent(runId, {
               runId,
@@ -166,6 +204,7 @@ export class CouncilService {
                 peers: providers.map((candidate) => candidate.agentId).filter((agentId) => agentId !== provider.agentId),
                 voxisContext,
                 lens: request.lens,
+                signal,
                 onOutputTrace: (trace) => {
                   outputTrace = trace;
                 }
@@ -190,7 +229,7 @@ export class CouncilService {
               claims: sanitized.claims
             };
 
-            await this.streamText(runId, provider.agentId, proposal.summary);
+            await this.streamText(runId, provider.agentId, proposal.summary, signal);
             await this.store.appendEvent(runId, {
               runId,
               type: "proposal.completed",
@@ -209,9 +248,11 @@ export class CouncilService {
         { sequential: mode === "ollama" }
       );
 
+      throwIfAborted(signal);
       const evidence = await this.gatherEvidence(runId, request, mode, proposals);
+      throwIfAborted(signal);
 
-      const firstPass = await this.collectCritiques(runId, providers, proposals, request, evidence, 1, "");
+      const firstPass = await this.collectCritiques(runId, providers, proposals, request, evidence, 1, "", signal);
       unknownEvidenceIdsStripped += firstPass.stripped;
       let critiques = firstPass.critiques;
       if ((request.critiqueRounds ?? 1) > 1) {
@@ -234,7 +275,8 @@ export class CouncilService {
             request,
             evidence,
             2,
-            priorCritiqueNote(critiques)
+            priorCritiqueNote(critiques),
+            signal
           );
           unknownEvidenceIdsStripped += secondPass.stripped;
           const comparison = compareCritiqueRounds(critiques, secondPass.critiques, evidence);
@@ -257,6 +299,7 @@ export class CouncilService {
         }
       }
 
+      throwIfAborted(signal);
       const judgeProvider = chooseJudgeProvider(providers);
       await this.store.appendEvent(runId, {
         runId,
@@ -279,9 +322,11 @@ export class CouncilService {
           critiques,
           resolutionTrace,
           evidence,
-          lens: request.lens
+          lens: request.lens,
+          signal
         });
       } catch (error) {
+        if (signal.aborted || isProviderAbort(error)) throw error;
         const message = error instanceof Error ? error.message : "Judge synthesis failed";
         await this.store.appendEvent(runId, {
           runId,
@@ -326,7 +371,9 @@ export class CouncilService {
       });
       await this.store.setStatus(runId, "completed");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Unknown council failure";
+      const message = signal.aborted
+        ? "Run cancelled."
+        : error instanceof Error ? error.message : "Unknown council failure";
       await this.store.appendEvent(runId, {
         runId,
         type: "run.failed",
@@ -335,10 +382,13 @@ export class CouncilService {
         }
       });
       await this.store.setStatus(runId, "failed", message);
+    } finally {
+      this.finishRun(runId, controller);
     }
   }
 
   private createRunProviders(modeOverride?: ProviderMode): CouncilProvider[] {
+    if (this.providerSource) return this.providerSource(modeOverride);
     const bindings = this.seatBindings?.getBindings() ?? [];
     if (modeOverride === undefined && bindings.length > 0 && this.providerRegistry) {
       return createBoundProviders(this.config, this.providerRegistry, bindings);
@@ -410,7 +460,8 @@ export class CouncilService {
     request: RunRequest,
     evidence: EvidenceBundle | undefined,
     round: number,
-    priorNote: string
+    priorNote: string,
+    signal: AbortSignal
   ): Promise<{ critiques: Critique[]; stripped: number }> {
     let stripped = 0;
     const critiques = await settleSeatTasks(
@@ -418,6 +469,7 @@ export class CouncilService {
         agentId: provider.agentId,
         modelName: provider.modelName,
         run: async () => {
+          throwIfAborted(signal);
           const target = proposals[(index + 1) % proposals.length];
           await this.store.appendEvent(runId, {
             runId,
@@ -439,6 +491,7 @@ export class CouncilService {
               peers: proposals.filter((proposal) => proposal.agentId !== provider.agentId),
               evidence,
               lens: request.lens,
+              signal,
               onOutputTrace: (trace) => {
                 outputTrace = trace;
               }
@@ -484,11 +537,12 @@ export class CouncilService {
     return { critiques, stripped };
   }
 
-  private async streamText(runId: string, agentId: AgentId, text: string): Promise<void> {
+  private async streamText(runId: string, agentId: AgentId, text: string, signal: AbortSignal): Promise<void> {
     const words = text.split(/\s+/).filter(Boolean);
     const chunkSize = 10;
 
     for (let index = 0; index < words.length; index += chunkSize) {
+      throwIfAborted(signal);
       const chunk = `${words.slice(index, index + chunkSize).join(" ")} `;
       await this.store.appendEvent(runId, {
         runId,
@@ -499,7 +553,7 @@ export class CouncilService {
         }
       });
 
-      await wait(40);
+      await wait(40, signal);
     }
   }
 }
@@ -523,7 +577,7 @@ function configurationSnapshot(providers: CouncilProvider[]) {
 }
 
 function chooseJudgeProvider(providers: CouncilProvider[]): CouncilProvider {
-  const preferredOrder: AgentId[] = ["claude", "gpt", "grok", "voxis"];
+  const preferredOrder: AgentId[] = ["claude", "gpt", "grok"];
 
   for (const preferred of preferredOrder) {
     const provider = providers.find((candidate) => candidate.agentId === preferred);
@@ -535,8 +589,22 @@ function chooseJudgeProvider(providers: CouncilProvider[]): CouncilProvider {
   return providers[0];
 }
 
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      const error = new Error("Run cancelled.");
+      error.name = "AbortError";
+      reject(error);
+    };
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }

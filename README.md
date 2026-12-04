@@ -19,7 +19,7 @@ The project ships with a mock runtime so it works immediately, plus optional liv
 - Local run persistence under `data/runs/`
 - Evaluation harness with persisted council-vs-baseline comparisons under `data/evals/`
 - Critique-weighted synthesis with explicit claim resolution traces
-- Mock providers for GPT, Claude, Ara (chaos gremlin mediator), and optional Voxis
+- Mock providers for the three reasoning seats: GPT, Claude, and Ara (chaos gremlin mediator). Voxis is a context supplier, not a council seat. `COE_INCLUDE_VOXIS` does not add a participant.
 - Live provider hooks for OpenAI, Anthropic, and xAI
 - Round-table frontend with proposal seats, event trace, and verdict panel
 - Persistent conversations that answer in one model and start a chamber run only when asked or confirmed
@@ -108,14 +108,13 @@ An explicit request such as "ask Forge to audit the repository" is the only conv
 
 The chamber form still starts a full run on its own. The conversation view can open a linked run in that chamber.
 
-## The Four Seats
+## The Three Seats
 
-The council is composed of four distinct voices:
+The council is composed of three reasoning seats. Voxis is not a fourth participant. It can supply context to an Ollama round, and `COE_INCLUDE_VOXIS` does not change the seat count. The sidecar stays behind `VOXIS_CONTEXT` and `VOXIS_URL`.
 
 1. **The Strategist (ChatGPT)** — Translates questions into clear decisions with concrete tradeoffs and sequencing.
 2. **The Analyst (Claude)** — Pressure-tests assumptions, structures answers rigorously, and surfaces safety gaps.
 3. **Ara, the Chaos Gremlin (Grok agent)** — Cuts through bullshit and analysis paralysis. Direct, sarcastic, impatient. Calls out fluff and keeps the council moving toward actual decisions.
-4. **The Humanist (Voxis)** — Keeps answers grounded in tone, human impact, and emotional coherence.
 
 Ara's role is to break the monotone dynamic between the other seats. She has zero tolerance for therapy-speak, over-explaining, or getting stuck in circular debate. Her tone is playful and savage—she rolls her eyes at both Claude and ChatGPT constantly and translates their long-winded answers into normal human speech.
 

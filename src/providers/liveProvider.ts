@@ -5,6 +5,7 @@ import { recoverProposal } from "./proposalOutput.js";
 import type { CouncilProvider, CritiqueInput, ProposalInput, SynthesisInput } from "./types.js";
 import { renderEvidenceData } from "../research/service.js";
 import { codeLensLines } from "./codeLens.js";
+import { isProviderAbort, LIVE_COUNCIL_TIMEOUT_MS, openProviderSignal } from "./providerSignal.js";
 
 type LiveProviderKind = "openai" | "anthropic" | "xai";
 
@@ -14,16 +15,22 @@ type LiveProviderConfig = {
   modelName: string;
   agentId: AgentId;
   endpoint?: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 };
 
 export class LiveProvider implements CouncilProvider {
   readonly providerName: string;
   readonly modelName: string;
   readonly mode = "live" as const;
+  private readonly fetchImpl: typeof fetch;
+  private readonly timeoutMs: number;
 
   constructor(private readonly config: LiveProviderConfig) {
     this.providerName = config.kind;
     this.modelName = config.modelName;
+    this.fetchImpl = config.fetchImpl ?? fetch;
+    this.timeoutMs = config.timeoutMs ?? LIVE_COUNCIL_TIMEOUT_MS;
   }
 
   get agentId(): AgentId {
@@ -75,10 +82,10 @@ export class LiveProvider implements CouncilProvider {
       "Cite at most 3 evidence ids copied from the bundle. You have no tools."
     ].join("\n");
 
-    const raw = await this.requestJson(system, user);
+    const raw = await this.requestJson(system, user, input.signal);
 
     return recoverProposal(this.agentId, this.modelName, raw, (request) => {
-      return this.requestJson(system, request.prompt);
+      return this.requestJson(system, request.prompt, input.signal);
     }, {
       question: input.question,
       onTrace: input.onOutputTrace
@@ -126,7 +133,7 @@ export class LiveProvider implements CouncilProvider {
       "Record evidenceFindings that relate a claim id to an evidence id as supports, contradicts, or unrelated. You have no tools."
     ].join("\n");
 
-    const raw = await this.requestJson(system, user);
+    const raw = await this.requestJson(system, user, input.signal);
 
     return recoverCritique(this.agentId, this.modelName, raw, {
       evidence: input.evidence,
@@ -137,7 +144,7 @@ export class LiveProvider implements CouncilProvider {
       targetAgentId: input.target.agentId,
       question: input.question,
       onTrace: input.onOutputTrace
-    }, (request) => this.requestJson(system, request.prompt));
+    }, (request) => this.requestJson(system, request.prompt, input.signal));
   }
 
   async synthesize(input: SynthesisInput): Promise<Synthesis> {
@@ -223,39 +230,39 @@ export class LiveProvider implements CouncilProvider {
       "A contradicted claim cannot be accepted. Unsupported evidence pushes the claim toward monitor. You have no tools."
     ].join("\n");
 
-    const raw = await this.requestJson(system, user);
+    const raw = await this.requestJson(system, user, input.signal);
     return synthesisSchema.parse(raw);
   }
 
-  async respond(prompt: string): Promise<string> {
+  async respond(prompt: string, signal?: AbortSignal): Promise<string> {
     const system = [
       `You are seat ${this.agentId}.`,
       "Return one JSON object matching the seat-finding contract in the user message.",
       "Do not return a proposal, critique, or synthesis."
     ].join(" ");
-    return this.requestContent(system, prompt);
+    return this.requestContent(system, prompt, signal);
   }
 
-  private async requestJson(system: string, user: string): Promise<Record<string, unknown>> {
-    return parseJsonObject(await this.requestContent(system, user));
+  private async requestJson(system: string, user: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    return parseJsonObject(await this.requestContent(system, user, signal));
   }
 
-  private async requestContent(system: string, user: string): Promise<string> {
+  private async requestContent(system: string, user: string, signal?: AbortSignal): Promise<string> {
     switch (this.config.kind) {
       case "openai":
       case "xai":
-        return this.requestOpenAiCompatible(system, user);
+        return this.requestOpenAiCompatible(system, user, signal);
       case "anthropic":
-        return this.requestAnthropic(system, user);
+        return this.requestAnthropic(system, user, signal);
     }
   }
 
-  private async requestOpenAiCompatible(system: string, user: string) {
+  private async requestOpenAiCompatible(system: string, user: string, signal?: AbortSignal) {
     const endpoint = `${(this.config.endpoint ?? (this.config.kind === "xai"
       ? "https://api.x.ai/v1"
       : "https://api.openai.com/v1")).replace(/\/$/, "")}/chat/completions`;
 
-    const response = await fetch(endpoint, {
+    const response = await this.fetchJson(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -270,7 +277,7 @@ export class LiveProvider implements CouncilProvider {
         temperature: 0.4,
         response_format: { type: "json_object" }
       })
-    });
+    }, signal);
 
     if (!response.ok) {
       throw new Error(`${this.config.kind} request failed with ${response.status}`);
@@ -288,9 +295,9 @@ export class LiveProvider implements CouncilProvider {
     return content;
   }
 
-  private async requestAnthropic(system: string, user: string) {
+  private async requestAnthropic(system: string, user: string, signal?: AbortSignal) {
     const endpoint = `${(this.config.endpoint ?? "https://api.anthropic.com/v1").replace(/\/$/, "")}/messages`;
-    const response = await fetch(endpoint, {
+    const response = await this.fetchJson(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -309,7 +316,7 @@ export class LiveProvider implements CouncilProvider {
           }
         ]
       })
-    });
+    }, signal);
 
     if (!response.ok) {
       throw new Error(`anthropic request failed with ${response.status}`);
@@ -325,6 +332,34 @@ export class LiveProvider implements CouncilProvider {
     }
 
     return content;
+  }
+
+  private async fetchJson(endpoint: string, init: RequestInit, signal?: AbortSignal): Promise<Response> {
+    const opened = openProviderSignal(signal, this.timeoutMs);
+    try {
+      return await this.fetchImpl(endpoint, {
+        ...init,
+        signal: opened.signal
+      });
+    } catch (error) {
+      if (signal?.aborted) throw new Error(`${this.config.kind} request aborted`);
+      if (opened.timedOut()) {
+        throw new Error(`${this.config.kind} request timed out after ${this.timeoutMs / 1000}s`);
+      }
+      throw this.describeTransportError(error);
+    } finally {
+      opened.close();
+    }
+  }
+
+  private describeTransportError(error: unknown): Error {
+    if (!isProviderAbort(error)) {
+      return error instanceof Error ? error : new Error(String(error));
+    }
+    const timedOut = error instanceof Error && (error.name === "TimeoutError" || /timed out/i.test(error.message));
+    return new Error(timedOut
+      ? `${this.config.kind} request timed out after ${this.timeoutMs / 1000}s`
+      : `${this.config.kind} request aborted`);
   }
 }
 

@@ -3,6 +3,7 @@ import { critiqueSchema, proposalSchema, type Critique, type Proposal, type Synt
 import { buildHeuristicJudgeSynthesis } from "../core/judge.js";
 import type { CouncilProvider, CritiqueInput, ProposalInput, SynthesisInput } from "./types.js";
 import { renderEvidenceData } from "../research/service.js";
+import { throwIfAborted } from "./providerSignal.js";
 
 const stanceTemplates: Record<AgentId, string> = {
   gpt: "Turn the question into a sequence of decisions with clear tradeoffs.",
@@ -21,6 +22,7 @@ export class MockProvider implements CouncilProvider {
   }
 
   async propose(input: ProposalInput): Promise<Proposal> {
+    throwIfAborted(input.signal);
     const profile = agentProfiles[this.agentId];
     const subject = summarizeQuestion(input.question);
     const claims = buildClaims(this.agentId, subject);
@@ -50,6 +52,7 @@ export class MockProvider implements CouncilProvider {
   }
 
   async critique(input: CritiqueInput): Promise<Critique> {
+    throwIfAborted(input.signal);
     const profile = agentProfiles[this.agentId];
     const targetClaim = input.target.claims[0];
     const critique: Critique = {
@@ -73,6 +76,7 @@ export class MockProvider implements CouncilProvider {
   }
 
   async synthesize(input: SynthesisInput): Promise<Synthesis> {
+    throwIfAborted(input.signal);
     return buildHeuristicJudgeSynthesis(
       input.question,
       input.proposals,
@@ -82,7 +86,8 @@ export class MockProvider implements CouncilProvider {
     );
   }
 
-  async respond(): Promise<string> {
+  async respond(_prompt: string, signal?: AbortSignal): Promise<string> {
+    throwIfAborted(signal);
     return "Mock seats do not produce Council seat findings.";
   }
 }

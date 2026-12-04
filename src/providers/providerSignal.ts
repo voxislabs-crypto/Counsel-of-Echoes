@@ -1,0 +1,46 @@
+export const LIVE_COUNCIL_TIMEOUT_MS = 120_000;
+
+export type OpenProviderSignal = {
+  signal: AbortSignal;
+  timedOut: () => boolean;
+  close: () => void;
+};
+
+// The timer is cleared by close() so a finished call does not keep a timeout armed.
+export function openProviderSignal(parent: AbortSignal | undefined, timeoutMs: number): OpenProviderSignal {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    if (!controller.signal.aborted) {
+      controller.abort(new DOMException("request timed out", "TimeoutError"));
+    }
+  }, timeoutMs);
+  const onParent = () => {
+    if (!controller.signal.aborted) controller.abort(parent?.reason);
+  };
+  if (parent?.aborted) controller.abort(parent.reason);
+  else parent?.addEventListener("abort", onParent, { once: true });
+
+  return {
+    signal: controller.signal,
+    timedOut: () => timedOut,
+    close: () => {
+      clearTimeout(timer);
+      parent?.removeEventListener("abort", onParent);
+    }
+  };
+}
+
+export function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  const error = new Error("Run cancelled.");
+  error.name = "AbortError";
+  throw error;
+}
+
+export function isProviderAbort(error: unknown): boolean {
+  if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) return true;
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /request aborted|request timed out|run cancelled|ollama request aborted|fetch timed out/i.test(message);
+}

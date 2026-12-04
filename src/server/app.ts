@@ -357,6 +357,15 @@ export function createApp({
     }
   });
 
+  app.post("/api/runs/:runId/cancel", (request, response) => {
+    const runId = request.params.runId;
+    if (!council.cancelRun(runId)) {
+      response.status(409).json({ message: "This run is not active." });
+      return;
+    }
+    response.status(202).json({ runId, cancelling: true });
+  });
+
   app.post("/api/evals", async (request, response) => {
     try {
       const result = await evals.runSuite({

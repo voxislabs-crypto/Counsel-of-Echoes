@@ -1,0 +1,354 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { ConversationService } from "../conversation/service.js";
+import { ConversationStore } from "../conversation/store.js";
+import { EvalService } from "../evals/service.js";
+import { EvalStore } from "../evals/store.js";
+import { createMockConversationCompleter } from "../providers/conversationComplete.js";
+import type { RuntimeConfig } from "../providers/index.js";
+import { MockProvider } from "../providers/mockProvider.js";
+import type { CouncilProvider } from "../providers/types.js";
+import { createApp } from "../server/app.js";
+import { RunStore } from "../store/runStore.js";
+import { CouncilService } from "./council.js";
+import type { RunRecord } from "./schemas.js";
+
+test("one seat failure does not abort the other seats", async () => {
+  const started = await openCouncil();
+  try {
+    let claudeSignal: AbortSignal | undefined;
+    let releaseClaude: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseClaude = resolve;
+    });
+    const council = new CouncilService(started.store, lifecycleConfig(), undefined, undefined, undefined, () => (
+      seats().map((agentId) => delegate(agentId, {
+        propose: async (input) => {
+          if (agentId === "gpt") throw new Error("gpt proposal exploded");
+          if (agentId === "claude") {
+            claudeSignal = input.signal;
+            await gate;
+          }
+          return new MockProvider(agentId).propose({ ...input, signal: undefined });
+        }
+      }))
+    ));
+    const run = await council.startRun({
+      question: "Should one failed seat abort its siblings in this run?",
+      mode: "mock",
+      research: false
+    });
+    assert.deepEqual(run.agents, ["gpt", "claude", "grok"]);
+    await waitFor(() => claudeSignal !== undefined);
+    releaseClaude();
+    const record = await waitForStatus(started.store, run.runId, "failed");
+    const completed = record.events.filter((event) => event.type === "proposal.completed").map((event) => event.agentId);
+    assert.deepEqual(completed.sort(), ["claude", "grok"]);
+    assert.equal(record.events.some((event) => event.type === "proposal.failed" && event.agentId === "gpt"), true);
+    assert.equal(record.events.some((event) => event.type === "run.completed"), false);
+    assert.equal(claudeSignal?.aborted, false);
+    assert.match(record.error ?? "", /gpt proposal exploded/);
+  } finally {
+    await started.close();
+  }
+});
+
+test("cancelling one run does not abort another", async () => {
+  const started = await openCouncil();
+  try {
+    const slots: Gate[] = [];
+    const council = new CouncilService(started.store, lifecycleConfig(), undefined, undefined, undefined, () => {
+      const gate = createGate();
+      slots.push(gate);
+      return seats().map((agentId) => delegate(agentId, {
+        propose: async (input) => {
+          if (input.signal) gate.signals.push(input.signal);
+          await Promise.race([gate.pending, whenAborted(input.signal)]);
+          return new MockProvider(agentId).propose({ ...input, signal: undefined });
+        }
+      }));
+    });
+    const first = await council.startRun({
+      question: "Should cancelling run A leave run B intact and running?",
+      mode: "mock",
+      research: false
+    });
+    await waitFor(() => slots[0]?.signals.length === 3);
+    const second = await council.startRun({
+      question: "Should run B still finish after run A is cancelled?",
+      mode: "mock",
+      research: false
+    });
+    await waitFor(() => slots[1]?.signals.length === 3);
+    assert.equal(council.cancelRun(first.runId), true);
+    assert.equal(council.cancelRun(first.runId), false);
+    assert.equal(council.cancelRun("missing-run"), false);
+    const cancelled = await waitForStatus(started.store, first.runId, "failed");
+    assert.equal(cancelled.error, "Run cancelled.");
+    assert.equal(cancelled.events.some((event) => event.type === "run.completed"), false);
+    assert.equal(started.store.getRun(second.runId)?.status, "running");
+    assert.equal(slots[1].signals.every((signal) => signal.aborted === false), true);
+    slots[1].release();
+    const finished = await waitForStatus(started.store, second.runId, "completed");
+    assert.equal(finished.events.some((event) => event.type === "run.completed"), true);
+    assert.equal(slots[1].signals.every((signal) => signal.aborted === false), true);
+    slots[0].release();
+  } finally {
+    await started.close();
+  }
+});
+
+test("a cancelled ollama run does not start the next seat", async () => {
+  const started = await openCouncil();
+  try {
+    const calls: string[] = [];
+    let releaseFirst: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const council = new CouncilService(started.store, lifecycleConfig(), undefined, undefined, undefined, () => (
+      seats().map((agentId) => delegate(agentId, {
+        mode: "ollama",
+        providerName: "ollama",
+        propose: async (input) => {
+          calls.push(agentId);
+          if (agentId === "gpt") await Promise.race([gate, whenAborted(input.signal)]);
+          return new MockProvider(agentId).propose({ ...input, signal: undefined });
+        }
+      }))
+    ));
+    const run = await council.startRun({
+      question: "Should a cancelled local run stop before the next seat?",
+      mode: "ollama",
+      research: false
+    });
+    await waitFor(() => calls.includes("gpt") && !calls.includes("claude"));
+    assert.equal(council.cancelRun(run.runId), true);
+    releaseFirst();
+    const record = await waitForStatus(started.store, run.runId, "failed");
+    assert.equal(record.error, "Run cancelled.");
+    assert.deepEqual(calls, ["gpt"]);
+    assert.equal(record.events.some((event) => event.type === "proposal.started" && event.agentId === "claude"), false);
+  } finally {
+    await started.close();
+  }
+});
+
+test("synthesis abort or timeout fails the run without a heuristic verdict", async () => {
+  const started = await openCouncil();
+  try {
+    const aborted = new CouncilService(started.store, lifecycleConfig(), undefined, undefined, undefined, () => (
+      seats().map((agentId) => delegate(agentId, {
+        synthesize: (input) => new Promise((_resolve, reject) => {
+          const fail = () => reject(cancelledError());
+          if (input.signal?.aborted) {
+            fail();
+            return;
+          }
+          input.signal?.addEventListener("abort", fail, { once: true });
+        })
+      }))
+    ));
+    const run = await aborted.startRun({
+      question: "Should cancelling synthesis avoid a heuristic verdict?",
+      mode: "mock",
+      research: false
+    });
+    await waitFor(() => started.store.getRun(run.runId)?.events.some((event) => event.type === "synthesis.started") === true);
+    assert.equal(aborted.cancelRun(run.runId), true);
+    const cancelled = await waitForStatus(started.store, run.runId, "failed");
+    assert.equal(cancelled.error, "Run cancelled.");
+    assert.equal(cancelled.events.some((event) => event.type === "synthesis.fallback"), false);
+    assert.equal(cancelled.events.some((event) => event.type === "synthesis.completed"), false);
+    assert.equal(cancelled.synthesis, undefined);
+
+    const timedOut = new CouncilService(started.store, lifecycleConfig(), undefined, undefined, undefined, () => (
+      seats().map((agentId) => delegate(agentId, {
+        synthesize: async () => {
+          const error = new Error("openai request timed out after 120s");
+          error.name = "TimeoutError";
+          throw error;
+        }
+      }))
+    ));
+    const record = await timedOut.runAndWait({
+      question: "Should a judge timeout fail the run instead of guessing?",
+      mode: "mock",
+      research: false
+    });
+    assert.equal(record.status, "failed");
+    assert.match(record.error ?? "", /timed out after 120s/);
+    assert.equal(record.events.some((event) => event.type === "synthesis.fallback"), false);
+    assert.equal(record.events.some((event) => event.type === "run.completed"), false);
+  } finally {
+    await started.close();
+  }
+});
+
+test("cancel route requires CSRF and only cancels the active run", async () => {
+  const started = await openCouncil();
+  const gate = createGate();
+  const council = new CouncilService(started.store, lifecycleConfig(), undefined, undefined, undefined, () => (
+    seats().map((agentId) => delegate(agentId, {
+      propose: async (input) => {
+        if (input.signal) gate.signals.push(input.signal);
+        await Promise.race([gate.pending, whenAborted(input.signal)]);
+        return new MockProvider(agentId).propose({ ...input, signal: undefined });
+      }
+    }))
+  ));
+  const conversations = new ConversationStore(path.join(started.dir, "conversations"));
+  await conversations.initialize();
+  const service = new ConversationService(conversations, council, createMockConversationCompleter(), started.store);
+  const evals = new EvalService(council, lifecycleConfig(), new EvalStore(path.join(started.dir, "evals")));
+  const server = http.createServer(createApp({
+    council,
+    store: started.store,
+    config: lifecycleConfig(),
+    evals,
+    conversations: service
+  }));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = address && typeof address === "object" ? address.port : 0;
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const missing = await fetch(`${base}/api/runs/missing-run/cancel`, { method: "POST" });
+    assert.equal(missing.status, 403);
+    const inactive = await send(base, "/api/runs/missing-run/cancel");
+    assert.equal(inactive.status, 409);
+    const accepted = await send(base, "/api/runs", {
+      body: {
+        question: "Should the cancel route stop only this active run?",
+        mode: "mock",
+        research: false
+      }
+    });
+    assert.equal(accepted.status, 202);
+    const runId = String(accepted.body.runId);
+    await waitFor(() => gate.signals.length === 3);
+    const cancelling = await send(base, `/api/runs/${runId}/cancel`);
+    assert.equal(cancelling.status, 202);
+    assert.equal(cancelling.body.cancelling, true);
+    const record = await waitForStatus(started.store, runId, "failed");
+    assert.equal(record.error, "Run cancelled.");
+    const again = await send(base, `/api/runs/${runId}/cancel`);
+    assert.equal(again.status, 409);
+  } finally {
+    gate.release();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await started.close();
+  }
+});
+
+type Gate = {
+  signals: AbortSignal[];
+  pending: Promise<void>;
+  release: () => void;
+};
+
+async function openCouncil(): Promise<{ dir: string; store: RunStore; close: () => Promise<void> }> {
+  const dir = await mkdtemp(path.join(tmpdir(), "coe-lifecycle-"));
+  const store = new RunStore(path.join(dir, "runs"));
+  await store.initialize();
+  return {
+    dir,
+    store,
+    close: () => rm(dir, { recursive: true, force: true })
+  };
+}
+
+function lifecycleConfig(): RuntimeConfig {
+  return {
+    port: 3000,
+    providerMode: "mock",
+    includeVoxis: true,
+    ollamaUrl: "http://127.0.0.1:9",
+    openAiModel: "gpt-test",
+    anthropicModel: "claude-test",
+    xAiModel: "grok-test",
+    baselineAgent: "claude",
+    voxisContext: false,
+    voxisUrl: "http://127.0.0.1:9",
+    voxisTimeoutMs: 200,
+    voxisMaxChars: 500
+  };
+}
+
+function seats(): Array<"gpt" | "claude" | "grok"> {
+  return ["gpt", "claude", "grok"];
+}
+
+function delegate(
+  agentId: "gpt" | "claude" | "grok",
+  overrides: Partial<CouncilProvider> & { propose?: CouncilProvider["propose"]; synthesize?: CouncilProvider["synthesize"] }
+): CouncilProvider {
+  const mock = new MockProvider(agentId);
+  return {
+    agentId,
+    providerName: overrides.providerName ?? mock.providerName,
+    modelName: mock.modelName,
+    mode: overrides.mode ?? mock.mode,
+    propose: overrides.propose ?? ((input) => mock.propose(input)),
+    critique: overrides.critique ?? ((input) => mock.critique(input)),
+    synthesize: overrides.synthesize ?? ((input) => mock.synthesize(input)),
+    respond: overrides.respond ?? ((prompt, signal) => mock.respond(prompt, signal))
+  };
+}
+
+function createGate(): Gate {
+  let release: () => void = () => undefined;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { signals: [], pending, release };
+}
+
+function whenAborted(signal?: AbortSignal): Promise<never> {
+  if (!signal) return new Promise(() => undefined);
+  if (signal.aborted) return Promise.reject(cancelledError());
+  return new Promise((_, reject) => {
+    signal.addEventListener("abort", () => reject(cancelledError()), { once: true });
+  });
+}
+
+function cancelledError(): Error {
+  const error = new Error("Run cancelled.");
+  error.name = "AbortError";
+  return error;
+}
+
+async function waitFor(predicate: () => boolean): Promise<void> {
+  const startedAt = Date.now();
+  while (!predicate()) {
+    if (Date.now() - startedAt > 5_000) throw new Error("timed out waiting for the council");
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+}
+
+async function waitForStatus(store: RunStore, runId: string, status: RunRecord["status"]): Promise<RunRecord> {
+  await waitFor(() => store.getRun(runId)?.status === status);
+  const record = store.getRun(runId);
+  if (!record) throw new Error("missing run");
+  return record;
+}
+
+async function send(base: string, pathname: string, init: { body?: unknown } = {}) {
+  const response = await fetch(`${base}${pathname}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Origin: new URL(base).origin,
+      "X-COE-CSRF": "1"
+    },
+    body: JSON.stringify(init.body ?? {})
+  });
+  const raw = await response.text();
+  const body = raw.startsWith("{") ? JSON.parse(raw) as Record<string, unknown> : {};
+  return { status: response.status, body };
+}

@@ -44,6 +44,7 @@ const verdictBody = document.querySelector("#verdict-body");
 const verdictMeta = document.querySelector("#verdict-meta");
 const runForm = document.querySelector("#run-form");
 const submitButton = document.querySelector("#submit-button");
+const cancelButton = document.querySelector("#cancel-button");
 const lensCode = document.querySelector("#lens-code");
 const researchOn = document.querySelector("#research-on");
 const secondCritique = document.querySelector("#second-critique");
@@ -119,13 +120,14 @@ lensCode.addEventListener("change", () => {
 });
 
 function visibleAgents() {
-  return state.config.agents.filter((agent) => {
-    if (modeSelect.value === "ollama") {
-      return agent.id !== "voxis";
-    }
+  return state.config.agents.filter((agent) => agent.id !== "voxis");
+}
 
-    return agent.id !== "voxis" || state.config.includeVoxis;
-  });
+function setCouncilBusy(busy) {
+  submitButton.disabled = busy;
+  submitButton.textContent = busy ? "Council Running..." : "Start Council Run";
+  cancelButton.classList.toggle("hidden", !busy);
+  cancelButton.disabled = !busy;
 }
 
 function syncModeUI() {
@@ -153,6 +155,8 @@ runForm.addEventListener("submit", async (event) => {
   resetRunState();
   submitButton.disabled = true;
   submitButton.textContent = "Council Running...";
+  cancelButton.classList.add("hidden");
+  cancelButton.disabled = true;
 
   const response = await fetch("/api/runs", {
     method: "POST",
@@ -167,16 +171,31 @@ runForm.addEventListener("submit", async (event) => {
 
   if (!response.ok) {
     addEventCard("Run rejected", body.message ?? "The council could not start.");
-    submitButton.disabled = false;
-    submitButton.textContent = "Start Council Run";
+    setCouncilBusy(false);
     return;
   }
 
   state.runId = body.runId;
+  setCouncilBusy(true);
   state.socket?.send(JSON.stringify({ type: "subscribe", runId: state.runId }));
   verdictTitle.textContent = "Deliberation in progress";
   verdictBody.innerHTML = "<p>The chamber is assembling proposals and preparing a single critique pass.</p>";
   verdictMeta.innerHTML = "";
+});
+
+cancelButton.addEventListener("click", async () => {
+  if (!state.runId) return;
+  cancelButton.disabled = true;
+  try {
+    await fetch(`/api/runs/${state.runId}/cancel`, {
+      method: "POST",
+      headers: {
+        "X-COE-CSRF": "1"
+      }
+    });
+  } catch {
+    cancelButton.disabled = false;
+  }
 });
 
 function connectSocket() {
@@ -308,13 +327,11 @@ function handleEvent(event, options = {}) {
       addEventCard("Verdict completed", event.payload.synthesis.finalAnswer);
       break;
     case "run.completed":
-      submitButton.disabled = false;
-      submitButton.textContent = "Start Council Run";
+      setCouncilBusy(false);
       addEventCard("Run completed", `Confidence band: ${event.payload.confidenceBand}.`);
       break;
     case "run.failed":
-      submitButton.disabled = false;
-      submitButton.textContent = "Start Council Run";
+      setCouncilBusy(false);
       verdictTitle.textContent = "Run failed";
       verdictBody.innerHTML = `<p>${event.payload.message}</p>`;
       addEventCard("Run failed", event.payload.message);

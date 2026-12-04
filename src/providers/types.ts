@@ -13,6 +13,7 @@ export type ProposalInput = {
   evidence?: EvidenceBundle;
   voxisContext?: string;
   lens?: CouncilLens;
+  signal?: AbortSignal;
   onOutputTrace?: (trace: OutputTrace) => void;
 };
 
@@ -23,6 +24,7 @@ export type CritiqueInput = {
   peers: Proposal[];
   evidence?: EvidenceBundle;
   lens?: CouncilLens;
+  signal?: AbortSignal;
   onOutputTrace?: (trace: OutputTrace) => void;
 };
 
@@ -34,6 +36,7 @@ export type SynthesisInput = {
   resolutionTrace: ResolutionTraceItem[];
   evidence?: EvidenceBundle;
   lens?: CouncilLens;
+  signal?: AbortSignal;
 };
 
 export interface CouncilProvider {
@@ -46,5 +49,5 @@ export interface CouncilProvider {
   synthesize(input: SynthesisInput): Promise<Synthesis>;
   // Raw text for a caller-supplied contract. Diff review parses this itself.
   // Proposal recovery must not run on it.
-  respond(prompt: string): Promise<string>;
+  respond(prompt: string, signal?: AbortSignal): Promise<string>;
 }
