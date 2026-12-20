@@ -21,6 +21,12 @@ export type RuntimeConfig = {
   anthropicModel: string;
   xAiKey?: string;
   xAiModel: string;
+  groqKey?: string;
+  groqModel?: string;
+  nvidiaKey?: string;
+  nvidiaModel?: string;
+  openrouterKey?: string;
+  openrouterModel?: string;
   baselineAgent: AgentId;
   voxisContext: boolean;
   voxisUrl: string;
@@ -41,6 +47,12 @@ export function readRuntimeConfig(): RuntimeConfig {
     anthropicModel: process.env.ANTHROPIC_MODEL ?? "claude-3-7-sonnet-latest",
     xAiKey: process.env.XAI_API_KEY,
     xAiModel: process.env.XAI_MODEL ?? "grok-3-mini",
+    groqKey: process.env.GROQ_API_KEY,
+    groqModel: process.env.GROQ_MODEL ?? "openai/gpt-oss-120b",
+    nvidiaKey: process.env.NVIDIA_API_KEY,
+    nvidiaModel: process.env.NVIDIA_MODEL ?? "nvidia/nemotron-nano-9b-v2",
+    openrouterKey: process.env.OPENROUTER_API_KEY,
+    openrouterModel: process.env.OPENROUTER_MODEL ?? "openrouter/auto",
     baselineAgent: readBaselineAgent(process.env.COE_BASELINE_AGENT),
     voxisContext: process.env.VOXIS_CONTEXT !== "false",
     voxisUrl: process.env.VOXIS_URL ?? "http://127.0.0.1:3101",

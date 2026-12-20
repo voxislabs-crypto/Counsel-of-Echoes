@@ -127,3 +127,24 @@ Any later change on this side waits for an explicit request. Voxis shadow mode s
 1. Run `npm run eval:mock` after synthesis changes to keep quality visible.
 2. Use `POST /api/evals` for persisted comparisons from the running app.
 3. Treat confidence calibration failures as first-class bugs, not cosmetic issues.
+
+## Persona Research Library Delegation (2026-12-11)
+
+**Status: Roadmap item only; no implementation authorized by this note.**
+
+Voxis is planning a persona-scoped, persistent research repository with RAG retrieval. Counsel of Echoes may be used as the deliberative research service, while the existing architecture boundary remains intact:
+
+- CoE performs bounded, per-run source gathering through its existing research adapters and uses the three-seat chamber to compare claims, critique evidence, identify disagreement, and produce a structured research packet.
+- Voxis owns persona identity, access control, document ingestion, durable source/document storage, embeddings/indexes, retrieval, provenance, and memory-retention decisions.
+- CoE returns evidence and recommendations; it does not directly write to Voxis' persistent knowledge repository or become a persona-memory store.
+- Voxis remains a context supplier/platform, not a fourth seat. The chamber remains three seats.
+- Forge remains a separate implementation executor; research findings or a chamber verdict do not authorize code changes or promotion.
+
+The next CoE-side work, after the Voxis architecture audit defines the interface, is to specify a stable research packet contract (source identifiers/URLs, excerpts, source type, acquisition metadata, seat claims, critique, uncertainty, and synthesis) that Voxis can validate and persist. Preserve the research-off path and graceful degradation when any adapter or the Voxis sidecar is unavailable.
+
+
+## Current CoE collaboration direction (2026-12-19)
+
+The consolidated architecture direction is now recorded in `docs/intelligence-orchestration/COE_COLLABORATION_AND_SCOPE_ROADMAP.md`. Preserve the existing three-seat CouncilService as the canonical formal council and expand its pipeline for all-to-all collaborative engineering. Dynamic seat dispositions are temporary mandates, not restrictions on which issues a model may identify. Existing Forge investigation is one development loop to combine with shared-artifact review, research, challenge, revision, patch construction, and cross-review. Keep the engineering and conversational domains separate initially; a user-directed conversation-to-engineering bridge is a later phase.
+
+W3/W4 remain isolated from production routing/runtime activation. The Engineering Council adapter currently delegates to CouncilService; it is not yet the full collaborative engineering workbench. The December 4 Stage Zero audit is a historical snapshot and should not be used as current implementation status.

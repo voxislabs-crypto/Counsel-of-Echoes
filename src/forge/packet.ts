@@ -5,6 +5,7 @@ import type { Synthesis } from "../core/schemas.js";
 import { readRuntimeConfig } from "../providers/index.js";
 import type { ProviderMode } from "../providers/types.js";
 import { RunStore } from "../store/runStore.js";
+import { renderSeatContext, repositoryMaterialsForSeat } from "../intelligence/contextAdapters.js";
 import {
   implementationPacketSchema,
   type ImplementationPacket
@@ -121,7 +122,10 @@ export async function createPacket(input: {
     question: input.question,
     context: input.context,
     seatContexts: investigation
-      ? Object.fromEntries(investigation.seats.map((seat) => [seat.seat_id, seatOverlay(seat)]))
+      ? Object.fromEntries(investigation.seats.map((seat) => [
+          seat.seat_id,
+          renderSeatContext(repositoryMaterialsForSeat(investigation, seat.seat_id, new Date().toISOString()), 3500)
+        ]))
       : undefined,
     mode: input.mode,
     lens: "code",

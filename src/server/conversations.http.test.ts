@@ -58,6 +58,31 @@ test("conversation http create, reply, deliberate, and missing id", async () => 
     assert.equal(listedProviders.status, 200);
     assert.equal(listedProviders.raw.includes("sk-http-test-secret"), false);
     assert.equal(listedProviders.raw.includes("test-model"), true);
+    const providerIds = (listedProviders.body as { providers: Array<{ providerId: string }> }).providers.map((provider) => provider.providerId);
+    assert.equal(providerIds.includes("groq"), true);
+    assert.equal(providerIds.includes("nvidia"), true);
+    assert.equal(providerIds.includes("openrouter"), true);
+
+    const savedGroq = await request(base, "/api/providers/groq", {
+      method: "POST",
+      body: { apiKey: "gsk-http-test-secret" }
+    });
+    assert.equal(savedGroq.status, 200);
+    assert.equal(savedGroq.raw.includes("gsk-http-test-secret"), false);
+
+    const savedNvidia = await request(base, "/api/providers/nvidia", {
+      method: "POST",
+      body: { apiKey: "nvapi-http-test-secret" }
+    });
+    assert.equal(savedNvidia.status, 200);
+    assert.equal(savedNvidia.raw.includes("nvapi-http-test-secret"), false);
+
+    const savedOpenRouter = await request(base, "/api/providers/openrouter", {
+      method: "POST",
+      body: { apiKey: "sk-or-http-test-secret" }
+    });
+    assert.equal(savedOpenRouter.status, 200);
+    assert.equal(savedOpenRouter.raw.includes("sk-or-http-test-secret"), false);
 
     const savedSeats = await request(base, "/api/seats", {
       method: "PUT",

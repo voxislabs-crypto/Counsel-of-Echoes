@@ -20,12 +20,32 @@ import { RunStore } from "../store/runStore.js";
 import { gatherForRun, researchRequested, stripUnknownEvidenceIds, stripUnknownFindings, type SeatClaimText } from "../research/service.js";
 import { seatClaimText } from "../research/searchText.js";
 import type { EvidenceBundle } from "../research/schemas.js";
+import { prepareAdvisoryContext } from "../intelligence/advisory.js";
+import { renderSeatContext, voxisMaterialsForSeat } from "../intelligence/contextAdapters.js";
 import {
   createVoxisContextClient,
   loadSeatContexts,
   moodDeltaForBand,
   type VoxisContextClient
 } from "../providers/voxisContext.js";
+
+function prepareRunRequest(input: unknown): RunRequest {
+  const request = runRequestSchema.parse(input);
+  if (!request.advisory) return request;
+  const maxContextChars = request.contextBudgetChars ?? 12000;
+  return {
+    ...request,
+    context: prepareAdvisoryContext(request.context, request.advisory, maxContextChars),
+    ...(request.seatContexts ? {
+      seatContexts: Object.fromEntries(
+        Object.entries(request.seatContexts).map(([seatId, context]) => [
+          seatId,
+          prepareAdvisoryContext(context, request.advisory!, maxContextChars)
+        ])
+      )
+    } : {})
+  };
+}
 
 function contextForSeat(request: RunRequest, agentId: string): string {
   const overlay = request.seatContexts?.[agentId];
@@ -56,7 +76,7 @@ export class CouncilService {
   }
 
   async startRun(input: unknown): Promise<{ runId: string; mode: ProviderMode; agents: AgentId[] }> {
-    const request = runRequestSchema.parse(input);
+    const request = prepareRunRequest(input);
     const providers = this.createRunProviders(request.mode);
     const mode = providerModeFor(providers);
     const snapshot = configurationSnapshot(providers);
@@ -89,7 +109,7 @@ export class CouncilService {
   }
 
   async runAndWait(input: unknown): Promise<RunRecord> {
-    const request = runRequestSchema.parse(input);
+    const request = prepareRunRequest(input);
     const providers = this.createRunProviders(request.mode);
     const mode = providerModeFor(providers);
     const snapshot = configurationSnapshot(providers);
@@ -117,6 +137,27 @@ export class CouncilService {
     return this.store.getRun(record.runId) ?? record;
   }
 
+  private async recordAdvisoryInput(runId: string, request: RunRequest): Promise<void> {
+    if (!request.advisory) return;
+    await this.store.appendEvent(runId, {
+      runId,
+      type: "advisory.input",
+      payload: {
+        voting: false,
+        authority: "advisory_only",
+        count: request.advisory.items.length,
+        items: request.advisory.items.map((item) => ({
+          id: item.id,
+          sourceKind: item.sourceKind,
+          sourceRef: item.sourceRef,
+          author: item.author,
+          trust: item.trust,
+          receivedAt: item.receivedAt
+        }))
+      }
+    });
+  }
+
   private beginRun(runId: string): AbortController {
     const controller = new AbortController();
     this.runControllers.set(runId, controller);
@@ -139,6 +180,7 @@ export class CouncilService {
   ): Promise<void> {
     try {
       await this.store.setStatus(runId, "running");
+      await this.recordAdvisoryInput(runId, request);
       await this.store.appendEvent(runId, {
         runId,
         type: "route.selected",
@@ -159,7 +201,7 @@ export class CouncilService {
         this.voxis,
         providers.map((provider) => provider.agentId),
         topic,
-        mode === "ollama" && this.config.voxisContext,
+        mode === "ollama" && this.config.voxisContext && !request.disableVoxisIntegration,
         signal
       );
       throwIfAborted(signal);
@@ -184,7 +226,11 @@ export class CouncilService {
           modelName: provider.modelName,
           run: async () => {
             throwIfAborted(signal);
-            const voxisContext = voxisContexts.get(provider.agentId) || "";
+            const rawVoxisContext = voxisContexts.get(provider.agentId) || "";
+            const voxisContext = renderSeatContext(
+              voxisMaterialsForSeat(provider.agentId, rawVoxisContext, new Date().toISOString()),
+              this.config.voxisMaxChars
+            );
             await this.store.appendEvent(runId, {
               runId,
               type: "proposal.started",
@@ -348,7 +394,7 @@ export class CouncilService {
         }
       });
 
-      if (mode === "ollama" && this.config.voxisContext) {
+      if (mode === "ollama" && this.config.voxisContext && !request.disableVoxisIntegration) {
         void this.voxis.writeRound({
           topic: request.question,
           outcome: synthesis.finalAnswer,

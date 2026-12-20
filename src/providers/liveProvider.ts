@@ -7,7 +7,7 @@ import { renderEvidenceData } from "../research/service.js";
 import { codeLensLines } from "./codeLens.js";
 import { isProviderAbort, LIVE_COUNCIL_TIMEOUT_MS, openProviderSignal } from "./providerSignal.js";
 
-type LiveProviderKind = "openai" | "anthropic" | "xai";
+type LiveProviderKind = "openai" | "anthropic" | "xai" | "groq" | "nvidia" | "openrouter";
 
 type LiveProviderConfig = {
   kind: LiveProviderKind;
@@ -42,7 +42,13 @@ export class LiveProvider implements CouncilProvider {
       ? "https://api.anthropic.com/v1"
       : this.config.kind === "xai"
         ? "https://api.x.ai/v1"
-        : "https://api.openai.com/v1");
+        : this.config.kind === "groq"
+          ? "https://api.groq.com/openai/v1"
+          : this.config.kind === "nvidia"
+            ? "https://integrate.api.nvidia.com/v1"
+            : this.config.kind === "openrouter"
+              ? "https://openrouter.ai/api/v1"
+              : "https://api.openai.com/v1");
     return base.replace(/\/$/, "");
   }
 
@@ -263,19 +269,32 @@ export class LiveProvider implements CouncilProvider {
         return this.requestOpenAiCompatible(system, user, signal);
       case "anthropic":
         return this.requestAnthropic(system, user, signal);
+      default:
+        return this.requestOpenAiCompatible(system, user, signal);
     }
   }
 
   private async requestOpenAiCompatible(system: string, user: string, signal?: AbortSignal) {
     const endpoint = `${(this.config.endpoint ?? (this.config.kind === "xai"
       ? "https://api.x.ai/v1"
-      : "https://api.openai.com/v1")).replace(/\/$/, "")}/chat/completions`;
+      : this.config.kind === "groq"
+        ? "https://api.groq.com/openai/v1"
+        : this.config.kind === "nvidia"
+          ? "https://integrate.api.nvidia.com/v1"
+          : this.config.kind === "openrouter"
+            ? "https://openrouter.ai/api/v1"
+            : "https://api.openai.com/v1")).replace(/\/$/, "")}/chat/completions`;
 
     const response = await this.fetchJson(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${this.config.apiKey}`
+        Authorization: `Bearer ${this.config.apiKey}`,
+        ...(this.config.kind === "openrouter" ? {
+          "HTTP-Referer": "http://localhost",
+          "X-OpenRouter-Title": "Counsel of Echoes",
+          "X-OpenRouter-Metadata": "enabled"
+        } : {})
       },
       body: JSON.stringify({
         model: this.config.modelName,
@@ -289,7 +308,21 @@ export class LiveProvider implements CouncilProvider {
     }, signal);
 
     if (!response.ok) {
-      throw new Error(`${this.config.kind} request failed with ${response.status}`);
+      const errorText = await response.text().catch(() => "");
+      let detail = "";
+      try {
+        const payload = JSON.parse(errorText) as {
+          error?: { code?: string | number; message?: string };
+        };
+        const providerError = payload.error;
+        if (providerError?.message) {
+          const code = providerError.code ? ` (${providerError.code})` : "";
+          detail = `: ${providerError.message.slice(0, 500)}${code}`;
+        }
+      } catch {
+        detail = errorText ? `: ${errorText.slice(0, 300)}` : "";
+      }
+      throw new Error(`${this.config.kind} request failed with ${response.status}${detail}`);
     }
 
     const body = await response.json() as {

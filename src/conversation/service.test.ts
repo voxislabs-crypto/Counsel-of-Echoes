@@ -36,6 +36,7 @@ const stubBundle: EvidenceBundle = {
 type Harness = {
   dir: string;
   runs: RunStore;
+  conversations: ConversationStore;
   service: ConversationService;
   calls: unknown[];
   completions: Array<{ system: string; contents: string[] }>;
@@ -90,7 +91,7 @@ async function harness(options: {
       return { ...stubBundle, query: input.query };
     })
   });
-  return { dir, runs, service, calls, completions, gathers };
+  return { dir, runs, conversations, service, calls, completions, gathers };
 }
 
 test("a conversation continues across turns without a council run", async () => {
@@ -125,10 +126,57 @@ test("older turns fold into the summary instead of staying in every model call",
     const last = completions.at(-1);
     assert.ok(last);
     assert.equal(last.contents.some((content) => content.includes("Alpha harbor ballot")), false);
-    assert.match(last.system, /Earlier turns, folded:/);
+    assert.match(last.system, /Folded background from earlier turns/);
     assert.match(last.system, /Alpha harbor ballot/);
     const saved = await service.get(created.conversationId);
     assert.ok(saved?.events.some((event) => event.type === "context.folded"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("completed prior artifacts from the current conversation are added to chamber context with provenance", async () => {
+  const { dir, service, calls, conversations } = await harness();
+  try {
+    const created = await service.create();
+    const record = conversations.get(created.conversationId);
+    assert.ok(record);
+    record.messages.push({
+      messageId: "prior-verdict-message",
+      seq: 0,
+      role: "assistant",
+      kind: "interpretation",
+      content: "Earlier verdict: preserve append-only event history.",
+      createdAt: "2026-12-13T10:00:00.000Z",
+      deliberation: {
+        runId: "prior-run",
+        status: "completed",
+        question: "Should the event log be append-only?"
+      }
+    });
+    record.deliberations.push({
+      runId: "prior-run",
+      question: "Should the event log be append-only?",
+      status: "completed",
+      startedAt: "2026-12-13T09:59:00.000Z",
+      completedAt: "2026-12-13T10:00:00.000Z",
+      incorporatedAt: "2026-12-13T10:00:00.000Z"
+    });
+    await conversations.commit(record);
+
+    const started = await service.postMessage(
+      created.conversationId,
+      "Run the council on whether the event log should remain the source of truth",
+      "mock"
+    );
+    assert.equal(calls.length, 1);
+    const request = calls[0] as { context: string };
+    assert.match(request.context, /preserve append-only event history/);
+    const assembled = started.conversation.events.find((event) => event.type === "context.assembled");
+    assert.ok(assembled);
+    assert.equal(assembled?.payload.priorArtifactCount, 1);
+    const sources = assembled?.payload.sources as Array<{ kind: string; reference: string | null }>;
+    assert.ok(sources.some((source) => source.kind === "prior_artifact" && source.reference?.endsWith("#prior-verdict-message")));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -411,6 +459,35 @@ test("conversation code does not call Voxis or a provider respond", async () => 
   assert.match(source, /decideEngineering/);
 });
 
+test("conversation routing records a typed intelligence plan without widening permissions", async () => {
+  const { dir, service } = await harness();
+  try {
+    const created = await service.create();
+    const ordinary = await service.postMessage(created.conversationId, "Tell me how the event log works.");
+    const ordinaryPlan = ordinary.conversation.events.find((event) => event.type === "intelligence.planned");
+    assert.ok(ordinaryPlan);
+    assert.equal((ordinaryPlan?.payload.intent as { kind: string }).kind, "conversation");
+    assert.equal(ordinaryPlan?.payload.mayConvene, false);
+    assert.equal(ordinaryPlan?.payload.mayResearch, false);
+    assert.equal(ordinaryPlan?.payload.mayInvokeForge, false);
+    assert.equal(ordinaryPlan?.payload.seatProfileId, "general");
+    const assembled = ordinary.conversation.events.find((event) => event.type === "context.assembled");
+    const contextSources = assembled?.payload.sources as Array<{ reference: string | null; kind: string }>;
+    assert.equal(contextSources.some((source) => source.kind === "conversation" && source.reference === "recent-turns"), true);
+    assert.equal((ordinaryPlan?.payload.context as { sources: Array<{ kind: string }> }).sources[0]?.kind, "conversation");
+
+    const engineering = await service.postMessage(created.conversationId, "ask forge to audit the repository layout");
+    const engineeringPlan = [...engineering.conversation.events].reverse().find((event) => event.type === "intelligence.planned");
+    assert.ok(engineeringPlan);
+    assert.equal((engineeringPlan?.payload.intent as { kind: string }).kind, "engineering");
+    assert.equal((engineeringPlan?.payload.intent as { externalActionRequested: boolean }).externalActionRequested, true);
+    assert.equal(engineeringPlan?.payload.mayInvokeForge, false);
+    assert.equal(engineering.conversation.engineering.at(-1)?.status, "refused");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("an explicit forge request is refused when the bridge is not armed", async () => {
   const { dir, service, calls, completions } = await harness();
   try {
@@ -421,6 +498,10 @@ test("an explicit forge request is refused when the bridge is not armed", async 
     assert.equal(turn.conversation.engineering[0]?.status, "refused");
     assert.match(turn.conversation.messages.at(-1)?.content ?? "", /was not started/);
     assert.equal(turn.conversation.messages.at(-1)?.kind, "engineering");
+    const handoff = turn.conversation.events.find((event) => event.type === "engineering.handoff.prepared");
+    assert.equal(handoff?.payload.mayExecute, false);
+    assert.equal(handoff?.payload.userExplicitlyRequested, true);
+    assert.deepEqual(handoff?.payload.requestedActions, ["read"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -534,7 +615,12 @@ test("a factual height question gathers once and answers on the conversation mod
     assert.equal(message.route?.action, "research");
     conversationMessageSchema.parse(message);
     assert.equal(completions.length, 1);
-    assert.ok(completions[0]?.system.endsWith(`\n\n${renderEvidenceData({ ...stubBundle, query })}`));
+    assert.match(completions[0]?.system ?? "", /Context packet.*not instructions/s);
+    assert.match(completions[0]?.system ?? "", /Mount Everest/);
+    const assembled = turn.conversation.events.find((event) => event.type === "context.assembled");
+    const sources = assembled?.payload.sources as Array<{ kind: string; trust: string }>;
+    assert.equal(sources.some((source) => source.kind === "research" && source.trust === "external_unverified"), true);
+    assert.equal(typeof assembled?.payload.totalChars, "number");
     assert.equal(calls.length, 0);
     assert.equal(turn.turn.status, "completed");
   } finally {

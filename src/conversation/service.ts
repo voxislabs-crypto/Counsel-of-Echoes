@@ -29,6 +29,11 @@ import {
 } from "./router.js";
 import { ForgeBridgeError, type EngineeringRecord, type EngineeringRequest, type ForgeBridge } from "../forge/bridge.js";
 import { decideEngineering, type EngineeringDecision } from "../forge/orchestration.js";
+import { projectRoutePlan } from "../intelligence/taskUnderstanding.js";
+import type { ContextPlan, ContextSource } from "../intelligence/contracts.js";
+import { buildContextPacket, renderContextPacket, type ContextMaterial } from "../intelligence/contextOrchestrator.js";
+import { buildEngineeringHandoff, type EngineeringHandoffPacket } from "../intelligence/engineeringHandoff.js";
+import { priorArtifactMaterialsForConversation } from "../intelligence/contextAdapters.js";
 import type { EvidenceBundle } from "../research/schemas.js";
 import { buildSourceQuery } from "../research/searchText.js";
 import { gather, renderEvidenceData } from "../research/service.js";
@@ -196,6 +201,7 @@ export class ConversationService {
 
     const engineering = decideEngineering(text);
     if (engineering.action === "invoke" || engineering.action === "needs_objective") {
+      this.recordIntelligencePlan(record, failedClosedCompetence(), engineering);
       return this.startEngineering(record, engineering);
     }
 
@@ -213,6 +219,8 @@ export class ConversationService {
       console.error("conversation routing failed", error);
       decision = failedClosedCompetence();
     }
+
+    this.recordIntelligencePlan(record, decision, engineering);
 
     this.pushEvent(record, "route.decided", {
       action: decision.action,
@@ -325,14 +333,37 @@ export class ConversationService {
     mode?: ProviderMode
   ): Promise<TurnResult> {
     const prepared = prepareContext(record, this.recentLimit);
+    const priorArtifacts = priorArtifactMaterialsForConversation(record, this.now());
     let started: StartedRun;
     try {
       const request = assembleDeliberationInput({
         question,
         summary: prepared.summary,
         recent: toContextTurns(prepared.recent),
+        priorArtifacts,
         mode,
         research
+      });
+      const includedPriorArtifacts = priorArtifacts.filter((material) => request.context.includes(material.reference ?? ""));
+      this.pushEvent(record, "context.assembled", {
+        sources: [{
+          kind: "conversation",
+          reference: "deliberation-context",
+          purpose: "Bounded folded summary and recent role-tagged turns passed to the three-seat chamber.",
+          required: true,
+          trust: "system_context",
+          retrievedAt: this.now()
+        }, ...includedPriorArtifacts.map((source) => ({
+          kind: source.kind,
+          reference: source.reference,
+          purpose: source.purpose,
+          required: source.required,
+          trust: source.trust,
+          retrievedAt: source.retrievedAt
+        }))],
+        priorArtifactCount: includedPriorArtifacts.length,
+        totalChars: request.context.length,
+        maxContextChars: 10000
       });
       started = await this.council.startRun(request);
     } catch (error) {
@@ -402,16 +433,60 @@ export class ConversationService {
 
   private async complete(record: ConversationRecord, limit: number, bundle?: EvidenceBundle): Promise<string> {
     const turns = this.modelTurns(record, limit);
+    const materials: ContextMaterial[] = [];
+    if (record.summary.trim()) {
+      materials.push({
+        kind: "conversation",
+        reference: `summary-through:${record.summaryThroughSeq ?? "none"}`,
+        purpose: "Folded background from earlier turns in this conversation.",
+        required: true,
+        trust: "system_context",
+        retrievedAt: this.now(),
+        content: record.summary
+      });
+    }
+    if (bundle) {
+      const retrievedAt = bundle.items.map((item) => item.retrievedAt).sort().at(-1) ?? null;
+      materials.push({
+        kind: "research",
+        reference: "conversation-research-bundle",
+        purpose: "External evidence gathered for the current factual lookup.",
+        required: true,
+        trust: "external_unverified",
+        retrievedAt,
+        content: renderEvidenceData(bundle)
+      });
+    }
+    const packet = buildContextPacket({ materials, maxContextChars: 12000 });
+    const sources: ContextSource[] = [
+      ...(turns.length > 0 ? [{
+        kind: "conversation" as const,
+        reference: "recent-turns",
+        purpose: "Recent conversation turns passed separately as role-tagged model messages.",
+        required: true,
+        trust: "system_context" as const,
+        retrievedAt: this.now()
+      }] : []),
+      ...packet.plan.sources
+    ];
+    this.pushEvent(record, "context.assembled", {
+      sources,
+      recentMessageCount: turns.length,
+      exclusions: packet.plan.exclusions,
+      totalChars: packet.totalChars,
+      maxContextChars: packet.maxContextChars
+    });
+    const system = `${CONVERSATION_SYSTEM}\n\n${renderContextPacket(packet)}`;
     try {
       return await this.completer.complete({
-        system: promptWithEvidence(systemPrompt(record.summary), bundle),
+        system,
         messages: turns
       });
     } catch (error) {
       if (!isContextOverflow(error) || limit <= 4) throw error;
       const retryTurns = this.modelTurns(record, 4);
       return this.completer.complete({
-        system: promptWithEvidence(systemPrompt(record.summary), bundle),
+        system,
         messages: retryTurns
       });
     }
@@ -549,6 +624,38 @@ export class ConversationService {
     record.updatedAt = this.now();
   }
 
+  private recordIntelligencePlan(
+    record: ConversationRecord,
+    competence: CompetenceDecision,
+    engineering: EngineeringDecision
+  ): void {
+    const context: ContextPlan = {
+      sources: [{
+        kind: "conversation",
+        reference: record.conversationId,
+        purpose: "Current conversation thread available to this routing decision.",
+        required: true,
+        trust: "system_context",
+        retrievedAt: this.now()
+      }],
+      exclusions: [
+        "No repository files or external research were loaded by this routing step."
+      ],
+      maxContextChars: 12000
+    };
+    const plan = projectRoutePlan(competence, engineering, context);
+    this.pushEvent(record, "intelligence.planned", {
+      intent: plan.intent,
+      context: plan.context,
+      competenceOutcome: plan.competenceOutcome,
+      engineeringAction: plan.engineeringAction,
+      seatProfileId: plan.seatProfileId,
+      mayConvene: plan.mayConvene,
+      mayResearch: plan.mayResearch,
+      mayInvokeForge: plan.mayInvokeForge
+    });
+  }
+
   private async save(record: ConversationRecord): Promise<ConversationRecord> {
     try {
       return await this.store.commit(record);
@@ -569,6 +676,14 @@ export class ConversationService {
     record: ConversationRecord,
     decision: Extract<EngineeringDecision, { action: "invoke" | "needs_objective" }>
   ): Promise<TurnResult> {
+    const handoff = decision.action === "invoke"
+      ? buildEngineeringHandoff(decision, {
+        repository: this.forge?.defaultRepository ?? null,
+        implementationArmed: this.forge?.implementArmed === true
+      })
+      : null;
+    if (handoff) this.pushEvent(record, "engineering.handoff.prepared", { ...handoff });
+
     const refusal = this.engineeringRefusal(decision);
     if (refusal) {
       const assistant = this.appendMessage(record, {
@@ -599,7 +714,8 @@ export class ConversationService {
     }
 
     const invoke = decision as Extract<EngineeringDecision, { action: "invoke" }>;
-    const request = this.engineeringRequest(record, invoke);
+    if (!handoff) throw new Error("An explicit engineering handoff was not prepared.");
+    const request = this.engineeringRequest(record, invoke, handoff);
     try {
       this.forge?.assertAccepted(request);
     } catch (error) {
@@ -717,18 +833,19 @@ export class ConversationService {
 
   private engineeringRequest(
     record: ConversationRecord,
-    decision: Extract<EngineeringDecision, { action: "invoke" }>
+    decision: Extract<EngineeringDecision, { action: "invoke" }>,
+    handoff: EngineeringHandoffPacket
   ): EngineeringRequest {
     const mutating = decision.taskType === "implement" || decision.taskType === "prototype" || decision.taskType === "debug";
     return {
       objective: decision.objective,
       taskType: decision.taskType,
-      repository: this.forge?.defaultRepository ?? "",
+      repository: handoff.repository ?? "",
       reason: decision.reason,
       conversationId: record.conversationId,
       requestingRole: "conversation",
-      authorizedActions: mutating ? ["read", "implement"] : ["read"],
-      executionBackend: "local"
+      authorizedActions: [...handoff.requestedActions],
+      executionBackend: handoff.executionBackend
     };
   }
 

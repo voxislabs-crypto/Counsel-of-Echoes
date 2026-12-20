@@ -1,8 +1,9 @@
 import type { ProviderMode } from "../providers/types.js";
 import type { RunStatus, Synthesis } from "../core/schemas.js";
 import type { ContextTurn } from "./context.js";
+import { buildContextPacket, renderContextPacket, type ContextMaterial } from "../intelligence/contextOrchestrator.js";
 
-const CONTEXT_LIMIT = 12_000;
+const DEFAULT_CONTEXT_LIMIT = 10_000;
 
 export type DeliberationRunView = {
   runId: string;
@@ -27,6 +28,7 @@ export function assembleDeliberationInput(input: {
   recent: ContextTurn[];
   mode?: ProviderMode;
   research?: boolean;
+  priorArtifacts?: ContextMaterial[];
 }): {
   question: string;
   context: string;
@@ -41,7 +43,18 @@ export function assembleDeliberationInput(input: {
 
   return {
     question,
-    context: boundContext(input.summary, input.recent),
+    context: renderContextPacket(buildContextPacket({
+      materials: [{
+        kind: "conversation",
+        reference: "deliberation-context",
+        purpose: "Bounded folded summary and recent role-tagged turns for this council run.",
+        required: true,
+        trust: "system_context",
+        retrievedAt: new Date().toISOString(),
+        content: boundContext(input.summary, input.recent, input.priorArtifacts?.length ? 6500 : DEFAULT_CONTEXT_LIMIT)
+      }, ...(input.priorArtifacts ?? [])],
+      maxContextChars: DEFAULT_CONTEXT_LIMIT
+    })),
     ...(input.mode ? { mode: input.mode } : {}),
     research: input.research === true,
     lens: "general"
@@ -133,20 +146,20 @@ function listOrNone(items: string[] | undefined): string {
   return values.length > 0 ? values.join(" ") : "none recorded";
 }
 
-function boundContext(summary: string, recent: ContextTurn[]): string {
+function boundContext(summary: string, recent: ContextTurn[], maxChars: number): string {
   const lines = recent.map((turn) => `${turn.role === "user" ? "User" : "Council"}: ${turn.content}`);
-  while (lines.length > 1 && render(summary, lines).length > CONTEXT_LIMIT) {
+  while (lines.length > 1 && render(summary, lines).length > maxChars) {
     lines.shift();
   }
 
   let folded = summary.trim();
   let rendered = render(folded, lines);
-  if (rendered.length <= CONTEXT_LIMIT) return rendered;
+  if (rendered.length <= maxChars) return rendered;
 
-  const overflow = rendered.length - CONTEXT_LIMIT;
+  const overflow = rendered.length - maxChars;
   folded = folded.slice(Math.min(folded.length, overflow));
   rendered = render(folded, lines);
-  return rendered.slice(0, CONTEXT_LIMIT);
+  return rendered.slice(0, maxChars);
 }
 
 function render(summary: string, lines: string[]): string {

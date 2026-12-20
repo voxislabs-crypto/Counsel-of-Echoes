@@ -52,6 +52,38 @@ test("provider model discovery returns IDs without including response errors", a
   assert.deepEqual(models, ["model-a", "model-b"]);
 });
 
+test("Groq model discovery uses the OpenAI-compatible catalog and bearer credential", async () => {
+  let requestedUrl = "";
+  let authorization = "";
+  const models = await discoverProviderModels("groq", "https://api.groq.com/openai/v1", "gsk-private", async (input, init) => {
+    requestedUrl = String(input);
+    authorization = new Headers(init?.headers).get("authorization") ?? "";
+    return new Response(JSON.stringify({ data: [{ id: "openai/gpt-oss-120b" }] }), { status: 200 });
+  });
+  assert.equal(requestedUrl, "https://api.groq.com/openai/v1/models");
+  assert.equal(authorization, "Bearer gsk-private");
+  assert.deepEqual(models, ["openai/gpt-oss-120b"]);
+});
+
+test("NVIDIA NIM and OpenRouter model discovery use their configured endpoints and bearer keys", async () => {
+  const cases = [
+    { provider: "nvidia" as const, endpoint: "https://integrate.api.nvidia.com/v1", key: "nvapi-private", model: "nvidia/nemotron-nano-9b-v2" },
+    { provider: "openrouter" as const, endpoint: "https://openrouter.ai/api/v1", key: "sk-or-private", model: "openrouter/auto" }
+  ];
+  for (const item of cases) {
+    let requestedUrl = "";
+    let authorization = "";
+    const models = await discoverProviderModels(item.provider, item.endpoint, item.key, async (input, init) => {
+      requestedUrl = String(input);
+      authorization = new Headers(init?.headers).get("authorization") ?? "";
+      return new Response(JSON.stringify({ data: [{ id: item.model }] }), { status: 200 });
+    });
+    assert.equal(requestedUrl, `${item.endpoint}/models`);
+    assert.equal(authorization, `Bearer ${item.key}`);
+    assert.deepEqual(models, [item.model]);
+  }
+});
+
 test("seat assignments persist independently of provider credentials", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "coe-seat-bindings-"));
   const bindings = [
@@ -67,6 +99,28 @@ test("seat assignments persist independently of provider credentials", async () 
     const reloaded = new SeatBindingStore(dir);
     await reloaded.initialize();
     assert.deepEqual(reloaded.getBindings(), bindings);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("saved Groq credentials can back a configured Council seat", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "coe-groq-seat-"));
+  try {
+    const registry = new ProviderRegistry(dir, "test-only-encryption-secret-that-is-long-enough");
+    await registry.initialize();
+    await registry.save("groq", { apiKey: "gsk-test-key" });
+    await registry.save("openai", { apiKey: "sk-test-key" });
+    await registry.save("xai", { apiKey: "xai-test-key" });
+    await registry.updateModels("groq", ["openai/gpt-oss-120b"]);
+    const providers = createBoundProviders(readRuntimeConfig(), registry, [
+      { seatId: "gpt", providerId: "groq", modelId: "openai/gpt-oss-120b" },
+      { seatId: "claude", providerId: "openai", modelId: "gpt-test" },
+      { seatId: "grok", providerId: "xai", modelId: "grok-test" }
+    ]);
+    assert.equal(providers.find((provider) => provider.agentId === "gpt")?.providerName, "groq");
+    assert.equal(providers.find((provider) => provider.agentId === "gpt")?.modelName, "openai/gpt-oss-120b");
+    assert.equal(providers.find((provider) => provider.agentId === "gpt")?.endpoint, "https://api.groq.com/openai/v1");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

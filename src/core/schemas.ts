@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { agentIds, type AgentId } from "./agents.js";
 import { evidenceFindingSchema, type EvidenceBundle } from "../research/schemas.js";
+import { advisoryPacketSchema } from "../intelligence/advisory.js";
 
 export const agentIdSchema = z.enum(agentIds);
 
@@ -106,11 +107,14 @@ export const synthesisSchema = z.object({
 export const runRequestSchema = z.object({
   question: z.string().min(10).max(4000),
   context: z.string().max(12000).optional().default(""),
+  contextBudgetChars: z.number().int().min(256).max(12000).optional(),
+  disableVoxisIntegration: z.boolean().optional(),
   seatContexts: z.record(z.string(), z.string().max(4000)).optional(),
   mode: z.enum(["mock", "live", "ollama"]).optional(),
   research: z.boolean().optional().default(false),
   lens: z.enum(["general", "code"]).optional().default("general"),
   critiqueRounds: z.number().int().min(1).max(2).optional(),
+  advisory: advisoryPacketSchema.optional(),
   researchOptions: z.object({
     subreddits: z.array(z.string().min(1).max(40)).max(8).optional(),
     scholarQuery: z.string().min(1).max(300).optional()
@@ -137,7 +141,8 @@ export const councilEventTypeSchema = z.enum([
   "run.completed",
   "run.failed",
   "voxis.context",
-  "voxis.write"
+  "voxis.write",
+  "advisory.input"
 ]);
 
 export const councilEventSchema = z.object({

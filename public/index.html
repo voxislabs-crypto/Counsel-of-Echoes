@@ -78,6 +78,14 @@
               <button type="button" id="cancel-button" class="hidden">Cancel run</button>
             </div>
             <p id="ollama-note" class="ollama-note hidden">Ollama mode runs Strategist, Analyst, and Chaos Gremlin locally. Voxis supplies context and is not a council seat.</p>
+            <details class="advisory-input">
+              <summary>Optional advisory input <span>Non-voting context only</span></summary>
+              <label>
+                Observation or operator note
+                <textarea id="advisory-text" rows="3" maxlength="4000" placeholder="Add a constraint, observation, or perspective for the seats to consider. This does not become a fourth seat or cast a vote."></textarea>
+              </label>
+              <p class="status-line">Advisory content is provenance-tagged context. It cannot change quorum, permissions, or seat assignments.</p>
+            </details>
           </form>
         </section>
 

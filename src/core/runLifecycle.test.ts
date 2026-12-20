@@ -17,6 +17,85 @@ import { createApp } from "../server/app.js";
 import { RunStore } from "../store/runStore.js";
 import { CouncilService } from "./council.js";
 import type { RunRecord } from "./schemas.js";
+import { createAdvisoryPacket } from "../intelligence/advisory.js";
+
+test("advisory submissions enter the run as non-voting context without adding a seat", async () => {
+  const started = await openCouncil();
+  try {
+    const council = new CouncilService(started.store, lifecycleConfig());
+    const advisory = createAdvisoryPacket([{
+      id: "operator-note-1",
+      sourceKind: "human",
+      sourceRef: "operator:note:1",
+      author: "operator",
+      content: "Preserve the three-seat voting contract.",
+      trust: "user_supplied",
+      receivedAt: "2026-12-11T08:00:00.000Z",
+      voting: false,
+      authority: "advisory_only"
+    }]);
+    const run = await council.startRun({
+      question: "How should this advisory note inform the council's analysis?",
+      context: "Original run context must remain available.",
+      seatContexts: { gpt: "Seat-specific context must remain available." },
+      mode: "mock",
+      research: false,
+      advisory
+    });
+
+    assert.deepEqual(run.agents, ["gpt", "claude", "grok"]);
+    const record = await waitForStatus(started.store, run.runId, "completed");
+    assert.equal(record.request.advisory?.voting, false);
+    assert.match(record.request.context, /NON-VOTING ADVISORY INPUT/);
+    assert.match(record.request.context, /Preserve the three-seat voting contract/);
+    assert.match(record.request.context, /Original run context must remain available/);
+    assert.match(record.request.seatContexts?.gpt ?? "", /NON-VOTING ADVISORY INPUT/);
+    assert.match(record.request.seatContexts?.gpt ?? "", /Seat-specific context must remain available/);
+    const event = record.events.find((item) => item.type === "advisory.input");
+    assert.ok(event);
+    assert.equal(event.payload.voting, false);
+    assert.equal(event.payload.authority, "advisory_only");
+    assert.equal(event.payload.count, 1);
+  } finally {
+    await started.close();
+  }
+});
+
+test("VIP runs suppress Voxis context reads and writeback even in Ollama mode", async () => {
+  const started = await openCouncil();
+  try {
+    let fetchCalls = 0;
+    let writeCalls = 0;
+    const voxis = {
+      fetchSeatContext: async () => { fetchCalls += 1; return "unexpected Voxis context"; },
+      writeRound: async () => { writeCalls += 1; return { ok: true, written: 1 }; }
+    };
+    const council = new CouncilService(
+      started.store,
+      { ...lifecycleConfig(), voxisContext: true },
+      voxis,
+      undefined,
+      undefined,
+      () => seats().map((agentId) => delegate(agentId, {
+        mode: "ollama",
+        providerName: "ollama"
+      }))
+    );
+    const run = await council.startRun({
+      question: "Can a VIP Shadow Review run without reading or writing Voxis context?",
+      mode: "ollama",
+      research: false,
+      disableVoxisIntegration: true
+    });
+    const record = await waitForStatus(started.store, run.runId, "completed");
+    assert.equal(record.request.disableVoxisIntegration, true);
+    assert.equal(fetchCalls, 0);
+    assert.equal(writeCalls, 0);
+    assert.equal(record.events.some((event) => event.type === "voxis.write"), false);
+  } finally {
+    await started.close();
+  }
+});
 
 test("one seat failure does not abort the other seats", async () => {
   const started = await openCouncil();

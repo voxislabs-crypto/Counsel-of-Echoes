@@ -146,6 +146,22 @@ runForm.addEventListener("submit", async (event) => {
   const lens = lensCode.checked ? "code" : "general";
   const research = Boolean(researchOn?.checked);
   const critiqueRounds = secondCritique?.checked ? 2 : 1;
+  const advisoryText = String(document.querySelector("#advisory-text")?.value ?? "").trim();
+  const advisory = advisoryText ? {
+    items: [{
+      id: `operator-${Date.now()}`,
+      sourceKind: "human",
+      sourceRef: "council-run-form",
+      author: "operator",
+      content: advisoryText,
+      trust: "user_supplied",
+      receivedAt: new Date().toISOString(),
+      voting: false,
+      authority: "advisory_only"
+    }],
+    voting: false,
+    authority: "advisory_only"
+  } : undefined;
 
   if (question.length < 10) {
     addEventCard("Validation", "Use a question with at least 10 characters so the council has something real to work with.");
@@ -164,7 +180,7 @@ runForm.addEventListener("submit", async (event) => {
       "Content-Type": "application/json",
       "X-COE-CSRF": "1"
     },
-    body: JSON.stringify({ question, context, ...(mode ? { mode } : {}), lens, research, critiqueRounds })
+    body: JSON.stringify({ question, context, ...(mode ? { mode } : {}), lens, research, critiqueRounds, ...(advisory ? { advisory } : {}) })
   });
 
   const body = await response.json();
@@ -365,10 +381,18 @@ function renderVerdict(synthesis) {
     <p>${synthesis.nextActions.join(" ")}</p>
   `;
   verdictMeta.innerHTML = "";
+  if (synthesis.supportingClaims?.length) {
+    const note = document.createElement("p");
+    note.className = "status-line";
+    note.textContent = "Claims retained for discussion. Proposal scores are model-reported estimates, not verified probabilities or evidence ratings.";
+    verdictMeta.appendChild(note);
+  }
   synthesis.supportingClaims.forEach((claim) => {
     const pill = document.createElement("span");
     pill.className = "pill";
-    pill.textContent = `${claim.statement} · ${Math.round(claim.confidence * 100)}%`;
+    const trace = synthesis.resolutionTrace?.find((item) => item.statement === claim.statement);
+    const disposition = trace ? `${trace.disposition} / ${trace.evidenceStatus}` : "status unavailable";
+    pill.textContent = `${claim.statement} · proposal score ${Math.round(claim.confidence * 100)}/100 · ${disposition}`;
     verdictMeta.appendChild(pill);
   });
   renderResolutionTrace(synthesis.resolutionTrace);
@@ -639,7 +663,7 @@ async function loadSettings() {
 
 function renderProviderCards() {
   providerCards?.replaceChildren();
-  const names = { openai: "OpenAI", anthropic: "Anthropic", xai: "xAI", ollama: "Ollama" };
+  const names = { openai: "OpenAI", anthropic: "Anthropic", xai: "xAI", groq: "Groq", nvidia: "NVIDIA", openrouter: "OpenRouter", ollama: "Ollama" };
   for (const provider of state.providers) {
     const card = document.createElement("article");
     card.className = "provider-card";
@@ -758,7 +782,7 @@ function renderProviderCards() {
       }
     });
     saveButton.addEventListener("click", async () => {
-      const body = providerSaveRequest({
+      const requestBody = providerSaveRequest({
         provider,
         endpoint: providerEndpoint(),
         apiKey: apiKey?.value ?? "",
@@ -767,7 +791,7 @@ function renderProviderCards() {
           "Change this endpoint and reuse the configured API key? The existing model list will be reset."
         )
       });
-      if (!body) {
+      if (!requestBody) {
         result.textContent = "Endpoint change canceled.";
         return;
       }
@@ -777,10 +801,10 @@ function renderProviderCards() {
         const response = await fetch(`/api/providers/${provider.providerId}`, {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-COE-CSRF": "1" },
-          body: JSON.stringify(body)
+          body: JSON.stringify(requestBody)
         });
-        const body = await response.json();
-        if (!response.ok) throw new Error(body.message ?? "Provider settings could not be saved.");
+        const responseBody = await response.json();
+        if (!response.ok) throw new Error(responseBody.message ?? "Provider settings could not be saved.");
         if (apiKey) apiKey.value = "";
         result.textContent = "Provider settings saved.";
         await loadSettings();
@@ -813,7 +837,7 @@ function renderSeatCards() {
     const readyProviders = state.providers.filter((provider) => provider.configured && provider.enabled);
     addOption(providerSelect, "", readyProviders.length ? "Choose a configured provider" : "Configure a provider first");
     for (const provider of readyProviders) {
-      addOption(providerSelect, provider.providerId, provider.providerId === "xai" ? "xAI" : provider.providerId[0].toUpperCase() + provider.providerId.slice(1));
+      addOption(providerSelect, provider.providerId, ({ xai: "xAI", nvidia: "NVIDIA", openrouter: "OpenRouter" }[provider.providerId] ?? provider.providerId[0].toUpperCase() + provider.providerId.slice(1)));
     }
     const modelLabel = document.createElement("label");
     modelLabel.textContent = "Model";

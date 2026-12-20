@@ -43,7 +43,7 @@ export function buildHeuristicJudgeSynthesis(
   const acceptedClaims = resolvedClaims.filter((claim) => claim.disposition === "accepted").slice(0, 5);
   const monitoredClaims = resolvedClaims.filter((claim) => claim.disposition === "monitor").slice(0, 5);
 
-  const supportingClaims = (acceptedClaims.length > 0 ? acceptedClaims : resolvedClaims.slice(0, 5)).map((claim) => ({
+  const supportingClaims = (acceptedClaims.length > 0 ? acceptedClaims : monitoredClaims.length > 0 ? monitoredClaims.slice(0, 5) : resolvedClaims.slice(0, 5)).map((claim) => ({
     statement: claim.statement,
     sourceAgents: claim.sourceAgents,
     supportCount: claim.supportCount,
@@ -70,31 +70,32 @@ export function buildHeuristicJudgeSynthesis(
     ])
   ].slice(0, 6);
 
-  const nextActions = unique([
-    ...acceptedClaims.slice(0, 2).map((claim) => toAction(claim.statement)),
-    ...critiques.slice(0, 2).map((critique) => critique.recommendation),
-    monitoredClaims[0] ? `Validate whether ${monitoredClaims[0].statement.toLowerCase()} should stay in the final verdict.` : undefined,
-    "Run the same prompt against the single strongest baseline model and compare quality."
-  ]).slice(0, 5);
+  const nextActions = buildNextActions(resolvedClaims, critiques);
+
+
+
+
+
 
   const viewpoints = proposals.map((proposal) => {
-    const strongestClaim = resolvedClaims.find((claim) => claim.sourceAgents.includes(proposal.agentId)) ?? resolvedClaims[0];
+    const seatClaims = resolvedClaims.filter((claim) => claim.sourceAgents.includes(proposal.agentId));
+    const strongestClaim = seatClaims[0] ?? resolvedClaims[0];
     return {
       agentId: proposal.agentId,
       perspective: proposal.summary,
       primaryClaim: strongestClaim?.statement ?? proposal.claims[0]?.statement ?? proposal.summary,
-      disposition: strongestClaim?.disposition ?? "monitor"
+      disposition: dispositionForSeat(seatClaims)
     };
   });
 
   const votes = viewpoints.map((viewpoint) => ({
     agentId: viewpoint.agentId,
     ballot: viewpoint.disposition,
-    reason: `${agentProfiles[viewpoint.agentId].label} prioritizes ${viewpoint.primaryClaim.toLowerCase()}.`
+    reason: seatVoteReason(viewpoint.agentId, resolvedClaims.filter((claim) => claim.sourceAgents.includes(viewpoint.agentId)))
   }));
 
   const voteCounts = tallyVotes(votes);
-  const winningDisposition = pickWinningDisposition(voteCounts, acceptedClaims.length, monitoredClaims.length);
+  const winningDisposition = pickWinningDisposition(voteCounts);
   const agreementState = Object.values(voteCounts).filter((count) => count > 0).length === 1 ? "full-agreement" : "disagreement";
   const voteRequired = agreementState === "disagreement";
 
@@ -104,13 +105,13 @@ export function buildHeuristicJudgeSynthesis(
 
   const decisionRationale = {
     summary: voteRequired
-      ? `The council selected ${winningDisposition} because it won the seat vote after critique pressure was applied to each claim.`
+      ? `Fallback ballot: ${winningDisposition} was selected by aggregating each seat’s claim dispositions after critique. These are derived seat positions, not separately elicited model votes. Claim-level acceptance does not override the chamber-wide result.`
       : `The council selected ${winningDisposition} because every seat converged after critique and no escalation vote was needed.`,
     keyFactors: unique([
       `Vote distribution was ${voteCounts.accepted} accepted, ${voteCounts.monitor} monitor, and ${voteCounts.rejected} rejected.`,
-      `Top accepted claims: ${acceptedClaims.slice(0, 2).map((claim) => claim.statement).join("; ") || "none"}.`,
+      `Claims retained for deliberation (not necessarily evidence-verified): ${acceptedClaims.slice(0, 2).map((claim) => `${claim.statement} [${claim.evidenceStatus}]`).join("; ") || "none"}.`,
       `Highest remaining tension: ${disagreements[0] ?? "none surfaced"}.`,
-      `Confidence band calibrated to ${determineConfidenceBand(resolvedClaims, disagreements.length, uncertainties.length)} based on accepted-claim strength and unresolved pressure.`
+      `Confidence band calibrated to ${determineConfidenceBand(resolvedClaims, disagreements.length, uncertainties.length)}; unchecked claims are not treated as verified evidence.`
     ]).slice(0, 4)
   };
 
@@ -172,7 +173,7 @@ function hydrateResolvedClaims(
   return resolutionTraceInput
     .map((item) => ({
       ...item,
-      supportCount: Math.max(1, item.sourceAgents.length),
+      supportCount: 0,
       challengeCount: item.challengedBy.length
     }))
     .sort((left, right) => right.score - left.score);
@@ -196,9 +197,9 @@ function buildResolvedClaim(
   const challengePenalty = relatedCritiques.reduce((sum, critique) => sum + severityPenalty(critique.severity), 0);
   const evidenceStatus = classifyEvidence(claim, critiques, evidence);
   const evidencePenalty = evidenceStatus === "contradicted" ? 0.3 : 0;
-  const supportCount = 1;
+  const supportCount = 0;
   const challengeCount = relatedCritiques.length;
-  const score = clamp01(claim.confidence + supportCount * 0.05 - challengePenalty - evidencePenalty);
+  const score = clamp01(claim.confidence - challengePenalty - evidencePenalty);
   let disposition: ResolutionTraceItem["disposition"] = score >= 0.78 && challengeCount <= 1
     ? "accepted"
     : score >= 0.58
@@ -214,7 +215,7 @@ function buildResolvedClaim(
     relatedCritiques.length
       ? `${proposal.agentId} proposed this claim, but ${challengedBy.join(", ")} challenged it during critique.`
       : `${proposal.agentId} proposed this claim and no critique directly displaced it.`,
-    `Evidence status: ${evidenceStatus}.`
+    `Evidence status: ${evidenceStatus}. This disposition reflects deliberative assessment, not independent factual verification. The score is a heuristic adjustment of proposer confidence, not a calibrated probability.`
   ].join(" ");
 
   return {
@@ -236,27 +237,28 @@ function classifyEvidence(
   critiques: Critique[],
   evidence?: EvidenceBundle
 ): EvidenceStatus {
-  const findings = critiques.flatMap((critique) => critique.evidenceFindings).filter((finding) => finding.claimId === claim.id);
+  const evidenceIds = new Set(evidence?.items.map((item) => item.id) ?? []);
+  const findings = critiques.flatMap((critique) => critique.evidenceFindings).filter((finding) => finding.claimId === claim.id && claim.evidenceIds.includes(finding.evidenceId) && evidenceIds.has(finding.evidenceId));
   if (findings.some((finding) => finding.relation === "contradicts")) {
     return "contradicted";
   }
   if (findings.some((finding) => finding.relation === "supports")) {
     return "supported";
   }
-  if (evidence && evidence.items.length > 0) {
+  if (findings.some((finding) => finding.relation === "unrelated")) {
     return "unsupported";
   }
   return "unchecked";
 }
 
 function determineConfidenceBand(
-  resolvedClaims: Array<{ disposition: ResolutionTraceItem["disposition"]; score: number; challengeCount: number }>,
+  resolvedClaims: Array<{ disposition: ResolutionTraceItem["disposition"]; score: number; challengeCount: number; evidenceStatus: EvidenceStatus }>,
   disagreementCount: number,
   uncertaintyCount: number
 ): Synthesis["confidenceBand"] {
   const acceptedClaims = resolvedClaims.filter((claim) => claim.disposition === "accepted");
 
-  if (acceptedClaims.length === 0) {
+  if (acceptedClaims.length === 0 || acceptedClaims.some((claim) => claim.evidenceStatus !== "supported")) {
     return "low";
   }
 
@@ -298,28 +300,38 @@ function tallyVotes(votes: Array<{ ballot: ResolutionTraceItem["disposition"] }>
   );
 }
 
-function pickWinningDisposition(
-  voteCounts: Record<ResolutionTraceItem["disposition"], number>,
-  acceptedClaims: number,
-  monitoredClaims: number
-): ResolutionTraceItem["disposition"] {
-  const ranked = Object.entries(voteCounts).sort((left, right) => right[1] - left[1]);
-  const topCount = ranked[0][1];
-  const tied = ranked.filter((entry) => entry[1] === topCount);
+function dispositionForSeat(claims: ResolvedClaim[]): ResolutionTraceItem["disposition"] {
+  if (claims.length === 0) return "monitor";
+  const counts = tallyVotes(claims.map((claim) => ({ ballot: claim.disposition })));
+  const max = Math.max(counts.accepted, counts.monitor, counts.rejected);
+  const leaders = (Object.keys(counts) as Array<keyof typeof counts>).filter((key) => counts[key] === max);
+  return leaders.length === 1 ? leaders[0] : "monitor";
+}
 
-  if (tied.length === 1) {
-    return tied[0][0] as ResolutionTraceItem["disposition"];
-  }
+function seatVoteReason(agentId: keyof typeof agentProfiles, claims: ResolvedClaim[]): string {
+  const counts = tallyVotes(claims.map((claim) => ({ ballot: claim.disposition })));
+  return `${agentProfiles[agentId].label} fallback ballot derived from its full claim set: ${counts.accepted} accepted, ${counts.monitor} monitor, ${counts.rejected} rejected; ties resolve to monitor.`;
+}
 
-  if (acceptedClaims > monitoredClaims) {
-    return "accepted";
-  }
+function pickWinningDisposition(voteCounts: Record<ResolutionTraceItem["disposition"], number>): ResolutionTraceItem["disposition"] {
+  // The council has three fixed voting seats. A disposition needs at least two votes.
+  if (voteCounts.accepted >= 2) return "accepted";
+  if (voteCounts.monitor >= 2) return "monitor";
+  if (voteCounts.rejected >= 2) return "rejected";
+  return "monitor";
+}
 
-  if (monitoredClaims > 0) {
-    return "monitor";
-  }
-
-  return "rejected";
+function buildNextActions(claims: ResolvedClaim[], critiques: Critique[]): string[] {
+  const unresolved = claims.filter((claim) => claim.disposition !== "accepted" || claim.evidenceStatus !== "supported");
+  const unresolvedRefs = new Set(unresolved.map((claim) => claim.claimRef));
+  const uncheckedCount = unresolved.filter((claim) => claim.evidenceStatus === "unchecked").length;
+  const actions = [
+    ...(uncheckedCount > 0 ? [`Verify ${uncheckedCount} unchecked claim${uncheckedCount === 1 ? "" : "s"} with reliable sources before presenting them as factual; enable research or attach evidence.`] : []),
+    ...unresolved.filter((claim) => claim.evidenceStatus === "unsupported").slice(0, 2).map((claim) => `Find relevant evidence or downgrade this unsupported claim: ${claim.statement}`),
+    ...unresolved.filter((claim) => claim.evidenceStatus === "contradicted").slice(0, 2).map((claim) => `Resolve contradictory evidence before retaining this claim: ${claim.statement}`),
+    ...critiques.filter((critique) => critique.challengedClaimIds.some((id) => unresolvedRefs.has(id))).slice(0, 1).map((critique) => `Address ${agentProfiles[critique.agentId].label}\u2019s critique: ${critique.concerns[0]}`)
+  ];
+  return unique(actions.length ? actions : ["Review the accepted findings and decision before acting."]).slice(0, 5);
 }
 
 function clamp01(value: number): number {

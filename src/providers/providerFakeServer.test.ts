@@ -9,14 +9,21 @@ import { createOllamaProvider } from "./ollamaProvider.js";
 const liveKinds = [
   { kind: "openai", agentId: "gpt", path: "/v1/chat/completions" },
   { kind: "xai", agentId: "grok", path: "/v1/chat/completions" },
+  { kind: "groq", agentId: "gpt", path: "/v1/chat/completions" },
+  { kind: "nvidia", agentId: "gpt", path: "/v1/chat/completions" },
+  { kind: "openrouter", agentId: "gpt", path: "/v1/chat/completions" },
   { kind: "anthropic", agentId: "claude", path: "/v1/messages" }
 ] as const;
 
 for (const spec of liveKinds) {
   test(`${spec.kind} propose reads a local fake server`, async () => {
     const seen: string[] = [];
+    const attribution = { referer: "", title: "", metadata: "" };
     const server = await listen(async (request, response) => {
       seen.push(request.url ?? "");
+      attribution.referer = String(request.headers["http-referer"] ?? "");
+      attribution.title = String(request.headers["x-openrouter-title"] ?? "");
+      attribution.metadata = String(request.headers["x-openrouter-metadata"] ?? "");
       await readBody(request);
       const content = proposalJson(spec.agentId, `${spec.kind}-test`);
       const body = spec.kind === "anthropic"
@@ -43,6 +50,11 @@ for (const spec of liveKinds) {
       assert.equal(proposal.agentId, spec.agentId);
       assert.equal(proposal.claims.length >= 2, true);
       assert.deepEqual(seen, [spec.path]);
+      if (spec.kind === "openrouter") {
+        assert.equal(attribution.referer, "http://localhost");
+        assert.equal(attribution.title, "Counsel of Echoes");
+        assert.equal(attribution.metadata, "enabled");
+      }
     } finally {
       await server.close();
     }
@@ -53,8 +65,8 @@ for (const spec of liveKinds) {
     const server = await listen(async (request, response) => {
       hits += 1;
       await readBody(request);
-      response.writeHead(500);
-      response.end("no");
+      response.writeHead(503, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ error: { code: 503, message: "No available provider meets routing requirements" } }));
     });
     try {
       const provider = new LiveProvider({
@@ -69,7 +81,9 @@ for (const spec of liveKinds) {
         question: "Should a failed fake server fail this seat?",
         context: "",
         peers: peers(spec.agentId)
-      }), new RegExp(`${spec.kind} request failed with 500`));
+      }), spec.kind === "anthropic"
+        ? /anthropic request failed with 503/
+        : new RegExp(`${spec.kind} request failed with 503.*No available provider meets routing requirements`));
       assert.equal(hits, 1);
     } finally {
       await server.close();

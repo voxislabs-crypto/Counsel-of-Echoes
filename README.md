@@ -10,7 +10,7 @@ The chamber remains a bounded state machine:
 4. Synthesize a single verdict.
 5. Stream the run to a live round-table UI.
 
-The project ships with a mock runtime so it works immediately, plus optional live provider adapters for OpenAI, Anthropic, and xAI.
+The project ships with a mock runtime so it works immediately, plus optional live provider adapters for OpenAI, Anthropic, xAI, Groq, NVIDIA NIM, and OpenRouter.
 
 ## What Is Implemented
 
@@ -20,7 +20,7 @@ The project ships with a mock runtime so it works immediately, plus optional liv
 - Evaluation harness with persisted council-vs-baseline comparisons under `data/evals/`
 - Critique-weighted synthesis with explicit claim resolution traces
 - Mock providers for the three reasoning seats: GPT, Claude, and Ara (chaos gremlin mediator). Voxis is a context supplier, not a council seat. `COE_INCLUDE_VOXIS` does not add a participant.
-- Live provider hooks for OpenAI, Anthropic, and xAI
+- Live provider hooks for OpenAI, Anthropic, xAI, Groq, NVIDIA NIM, and OpenRouter
 - Round-table frontend with proposal seats, event trace, and verdict panel
 - Persistent conversations that answer in one model and start a chamber run only when asked or confirmed
 - Ara persona: sarcastic mediator who cuts through bullshit, calls out analysis paralysis, and keeps the council moving toward decisions
@@ -41,7 +41,7 @@ The default mode is `mock`, so the app runs without API keys.
 
 ## Provider APIs and LLM Seats
 
-Open **Settings → Provider APIs** to configure OpenAI, Anthropic, xAI, and an Ollama endpoint, test connectivity, and discover models. Save endpoint and credential changes before testing; a connection test uses only the saved provider endpoint and saved credential. **Settings → LLM Seats** assigns a provider and model independently to the existing Strategist, Analyst, and Ara seats. A normal chamber run uses these saved assignments; selecting Mock or Ollama in the chamber remains an explicit legacy-mode override. Run records include a credential-free snapshot of the provider, model, and endpoint used by each seat.
+Open **Settings → Provider APIs** to configure OpenAI, Anthropic, xAI, Groq, NVIDIA NIM, OpenRouter, and an Ollama endpoint, test connectivity, and discover models. Save endpoint and credential changes before testing; a connection test uses only the saved provider endpoint and saved credential. **Settings → LLM Seats** assigns a provider and model independently to the existing Strategist, Analyst, and Ara seats. A normal chamber run uses these saved assignments; selecting Mock or Ollama in the chamber remains an explicit legacy-mode override. Run records include a credential-free snapshot of the provider, model, and endpoint used by each seat.
 
 Provider credentials are encrypted with AES-256-GCM in `data/providers/registry.json`; seat assignments are stored separately in `data/settings/seat-bindings.json`. Seat assignments use the same temporary-file replacement, and the in-memory assignments change only after that replacement succeeds. These persistence directories and `.env` files are ignored by Git. Before saving API keys, set `COE_CREDENTIAL_ENCRYPTION_KEY` to at least 32 bytes of random material and keep it outside the repository. For example, generate a value with `openssl rand -base64 32` and put it in your server environment. Losing this value makes saved credentials unreadable.
 
@@ -59,6 +59,9 @@ Set `COE_PROVIDER_MODE=live` and add whichever keys you have:
 OPENAI_API_KEY=...
 ANTHROPIC_API_KEY=...
 XAI_API_KEY=...
+GROQ_API_KEY=...
+NVIDIA_API_KEY=...
+OPENROUTER_API_KEY=...
 ```
 
 If fewer than two live providers are configured, the server falls back to mock mode automatically.

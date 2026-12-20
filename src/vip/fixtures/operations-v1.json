@@ -1,0 +1,230 @@
+{
+  "validOperationEnvelopes": [
+    {
+      "protocol": "vip",
+      "version": "1.0",
+      "messageId": "message-ops-0001",
+      "correlationId": "correlation-ops-0001",
+      "createdAt": "2026-12-17T07:00:00.000Z",
+      "expiresAt": "2026-12-17T07:05:00.000Z",
+      "sender": "voxis",
+      "recipient": "coe",
+      "operation": "task.get",
+      "mode": "standard",
+      "scope": {
+        "resourceType": "cognitive_observation_batch",
+        "resourceRef": "observation-batch-0001",
+        "purpose": "shadow_review",
+        "readOnly": true
+      },
+      "payload": {
+        "taskId": "shadow-task-0001"
+      }
+    },
+    {
+      "protocol": "vip",
+      "version": "1.0",
+      "messageId": "message-ops-0002",
+      "correlationId": "correlation-ops-0001",
+      "createdAt": "2026-12-17T07:00:00.000Z",
+      "expiresAt": "2026-12-17T07:05:00.000Z",
+      "sender": "voxis",
+      "recipient": "coe",
+      "operation": "task.cancel",
+      "mode": "standard",
+      "scope": {
+        "resourceType": "cognitive_observation_batch",
+        "resourceRef": "observation-batch-0001",
+        "purpose": "shadow_review",
+        "readOnly": true
+      },
+      "payload": {
+        "taskId": "shadow-task-0001",
+        "reason": "Owner requested cancellation."
+      }
+    },
+    {
+      "protocol": "vip",
+      "version": "1.0",
+      "messageId": "message-ops-0003",
+      "correlationId": "correlation-ops-0001",
+      "createdAt": "2026-12-17T07:00:00.000Z",
+      "expiresAt": "2026-12-17T07:05:00.000Z",
+      "sender": "coe",
+      "recipient": "voxis",
+      "operation": "system.describe",
+      "mode": "standard",
+      "scope": {
+        "resourceType": "cognitive_observation_batch",
+        "resourceRef": "observation-batch-0001",
+        "purpose": "shadow_review",
+        "readOnly": true
+      },
+      "payload": {
+        "systemId": "coe",
+        "protocolVersions": [
+          "1.0"
+        ],
+        "capabilities": [
+          {
+            "capability": "shadow_review",
+            "version": "1.0",
+            "available": true
+          }
+        ]
+      }
+    },
+    {
+      "protocol": "vip",
+      "version": "1.0",
+      "messageId": "message-ops-0004",
+      "correlationId": "correlation-ops-0001",
+      "createdAt": "2026-12-17T07:00:00.000Z",
+      "expiresAt": "2026-12-17T07:05:00.000Z",
+      "sender": "coe",
+      "recipient": "voxis",
+      "operation": "system.health",
+      "mode": "standard",
+      "scope": {
+        "resourceType": "cognitive_observation_batch",
+        "resourceRef": "observation-batch-0001",
+        "purpose": "shadow_review",
+        "readOnly": true
+      },
+      "payload": {
+        "systemId": "coe",
+        "status": "healthy",
+        "checkedAt": "2026-12-17T07:00:00.000Z",
+        "readiness": {
+          "acceptingTasks": true,
+          "providersAvailable": true
+        },
+        "degradedComponents": []
+      }
+    },
+    {
+      "protocol": "vip",
+      "version": "1.0",
+      "messageId": "message-ops-0005",
+      "correlationId": "correlation-ops-0001",
+      "createdAt": "2026-12-17T07:00:00.000Z",
+      "expiresAt": "2026-12-17T07:05:00.000Z",
+      "sender": "coe",
+      "recipient": "voxis",
+      "operation": "event.stream",
+      "mode": "standard",
+      "scope": {
+        "resourceType": "cognitive_observation_batch",
+        "resourceRef": "observation-batch-0001",
+        "purpose": "shadow_review",
+        "readOnly": true
+      },
+      "payload": {
+        "eventId": "event-0001",
+        "taskId": "shadow-task-0001",
+        "sequence": 1,
+        "eventType": "task.completed",
+        "occurredAt": "2026-12-17T07:02:00.000Z",
+        "result": {
+          "contract": "vip.shadow_review.result/1.0",
+          "taskId": "shadow-task-0001",
+          "correlationId": "correlation-ops-0001",
+          "status": "completed",
+          "findings": [],
+          "contradictions": [],
+          "seatOutputs": [
+            { "seatId": "gpt", "summary": "Coverage checked.", "findingIds": [], "limitations": [] },
+            { "seatId": "claude", "summary": "Provenance checked.", "findingIds": [], "limitations": [] },
+            { "seatId": "grok", "summary": "Failure paths checked.", "findingIds": [], "limitations": [] }
+          ],
+          "disagreements": [],
+          "recommendations": [],
+          "degradedComponents": [],
+          "limitations": [],
+          "startedAt": "2026-12-17T07:01:00.000Z",
+          "completedAt": "2026-12-17T07:02:00.000Z",
+          "authority": {
+            "classification": "advisory_only",
+            "voting": false,
+            "mayMutateVoxis": false,
+            "mayInvokeForge": false
+          }
+        }
+      }
+    },
+    {
+      "protocol": "vip",
+      "version": "1.0",
+      "messageId": "message-ops-0006",
+      "correlationId": "correlation-ops-0001",
+      "createdAt": "2026-12-17T07:00:00.000Z",
+      "expiresAt": "2026-12-17T07:05:00.000Z",
+      "sender": "coe",
+      "recipient": "voxis",
+      "operation": "event.stream",
+      "mode": "standard",
+      "scope": {
+        "resourceType": "cognitive_observation_batch",
+        "resourceRef": "observation-batch-0001",
+        "purpose": "shadow_review",
+        "readOnly": true
+      },
+      "payload": {
+        "eventId": "event-0002",
+        "taskId": "shadow-task-0001",
+        "sequence": 2,
+        "eventType": "task.snapshot",
+        "occurredAt": "2026-12-17T07:02:00.000Z",
+        "snapshot": {
+          "status": "running",
+          "createdAt": "2026-12-17T07:01:00.000Z",
+          "updatedAt": "2026-12-17T07:02:00.000Z"
+        }
+      }
+    },
+    {
+      "protocol": "vip",
+      "version": "1.0",
+      "messageId": "message-ops-0007",
+      "correlationId": "correlation-ops-0001",
+      "createdAt": "2026-12-17T07:00:00.000Z",
+      "expiresAt": "2026-12-17T07:05:00.000Z",
+      "sender": "coe",
+      "recipient": "voxis",
+      "operation": "event.stream",
+      "mode": "standard",
+      "scope": {
+        "resourceType": "cognitive_observation_batch",
+        "resourceRef": "observation-batch-0001",
+        "purpose": "shadow_review",
+        "readOnly": true
+      },
+      "payload": {
+        "eventId": "event-0003",
+        "taskId": "shadow-task-0001",
+        "sequence": 3,
+        "eventType": "task.failed",
+        "occurredAt": "2026-12-17T07:02:00.000Z",
+        "error": {
+          "code": "VIP_UPSTREAM_UNAVAILABLE",
+          "message": "A provider was unavailable.",
+          "retryable": true
+        }
+      }
+    }
+  ],
+  "validErrorEnvelope": {
+    "protocol": "vip",
+    "version": "1.0",
+    "messageId": "error-0001",
+    "correlationId": "correlation-ops-0001",
+    "createdAt": "2026-12-17T07:02:00.000Z",
+    "sender": "coe",
+    "recipient": "voxis",
+    "error": {
+      "code": "VIP_TASK_NOT_FOUND",
+      "message": "The requested task does not exist.",
+      "retryable": false
+    }
+  }
+}

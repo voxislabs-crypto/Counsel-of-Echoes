@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 
-export const providerIds = ["openai", "anthropic", "xai", "ollama"] as const;
+export const providerIds = ["openai", "anthropic", "xai", "groq", "nvidia", "openrouter", "ollama"] as const;
 export type ProviderId = (typeof providerIds)[number];
 
 export type ProviderDetails = {
@@ -32,6 +32,9 @@ const DEFAULT_ENDPOINTS: Record<ProviderId, string> = {
   openai: "https://api.openai.com/v1",
   anthropic: "https://api.anthropic.com/v1",
   xai: "https://api.x.ai/v1",
+  groq: "https://api.groq.com/openai/v1",
+  nvidia: "https://integrate.api.nvidia.com/v1",
+  openrouter: "https://openrouter.ai/api/v1",
   ollama: "http://localhost:11434"
 };
 
@@ -100,10 +103,16 @@ export class ProviderRegistry {
     openAiKey?: string;
     anthropicKey?: string;
     xAiKey?: string;
+    groqKey?: string;
+    nvidiaKey?: string;
+    openrouterKey?: string;
     ollamaUrl: string;
     openAiModel: string;
     anthropicModel: string;
     xAiModel: string;
+    groqModel?: string;
+    nvidiaModel?: string;
+    openrouterModel?: string;
   }): ProviderDetails[] {
     return providerIds.map((providerId) => {
       const saved = this.state[providerId];
@@ -128,10 +137,16 @@ export class ProviderRegistry {
     openAiKey?: string;
     anthropicKey?: string;
     xAiKey?: string;
+    groqKey?: string;
+    nvidiaKey?: string;
+    openrouterKey?: string;
     ollamaUrl: string;
     openAiModel: string;
     anthropicModel: string;
     xAiModel: string;
+    groqModel?: string;
+    nvidiaModel?: string;
+    openrouterModel?: string;
   }): { endpoint: string; apiKey?: string; enabled: boolean } {
     const saved = this.state[providerId];
     return {
@@ -221,23 +236,35 @@ export class ProviderRegistry {
   }
 
   private environmentCredential(providerId: ProviderId, runtime: {
+    groqKey?: string;
+    nvidiaKey?: string;
+    openrouterKey?: string;
     openAiKey?: string; anthropicKey?: string; xAiKey?: string;
   }): string | undefined {
     switch (providerId) {
       case "openai": return runtime.openAiKey;
       case "anthropic": return runtime.anthropicKey;
       case "xai": return runtime.xAiKey;
+      case "groq": return runtime.groqKey;
+      case "nvidia": return runtime.nvidiaKey;
+      case "openrouter": return runtime.openrouterKey;
       case "ollama": return undefined;
     }
   }
 
   private defaultModels(providerId: ProviderId, runtime: {
+    groqModel?: string;
+    nvidiaModel?: string;
+    openrouterModel?: string;
     openAiModel: string; anthropicModel: string; xAiModel: string;
   }): string[] {
     switch (providerId) {
       case "openai": return [runtime.openAiModel];
       case "anthropic": return [runtime.anthropicModel];
       case "xai": return [runtime.xAiModel];
+      case "groq": return [runtime.groqModel ?? "openai/gpt-oss-120b"];
+      case "nvidia": return [runtime.nvidiaModel ?? "nvidia/nemotron-nano-9b-v2"];
+      case "openrouter": return [runtime.openrouterModel ?? "openrouter/auto"];
       case "ollama": return [];
     }
   }

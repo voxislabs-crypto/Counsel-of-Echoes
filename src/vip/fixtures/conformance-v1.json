@@ -1,0 +1,173 @@
+{
+  "validTaskEnvelope": {
+    "protocol": "vip",
+    "version": "1.0",
+    "messageId": "message-0001",
+    "correlationId": "correlation-0001",
+    "idempotencyKey": "idempotency-0001",
+    "createdAt": "2026-12-17T07:00:00.000Z",
+    "expiresAt": "2026-12-17T07:05:00.000Z",
+    "sender": "voxis",
+    "recipient": "coe",
+    "operation": "task.submit",
+    "mode": "shadow_review",
+    "scope": {
+      "resourceType": "cognitive_observation_batch",
+      "resourceRef": "observation-batch-0001",
+      "purpose": "shadow_review",
+      "readOnly": true
+    },
+    "payload": {
+      "taskId": "shadow-task-0001",
+      "kind": "shadow_review",
+      "objective": "Review evidence provenance and identity consistency.",
+      "evidence": {
+        "packetId": "observation-batch-0001",
+        "packetType": "cognitive_context_packet",
+        "schemaVersion": "0.1.0",
+        "scopeRef": "observation-batch-0001",
+        "reference": "voxis:shadow:batch:0001"
+      },
+      "reviewDimensions": [
+        "provenance_integrity",
+        "identity_consistency",
+        "shadow_boundary"
+      ],
+      "seatAssignments": {
+        "gpt": "Assess evidence coverage.",
+        "claude": "Inspect provenance.",
+        "grok": "Challenge assumptions."
+      },
+      "budgets": {
+        "maxContextChars": 8000,
+        "maxOutputChars": 4000,
+        "deadlineMs": 120000
+      },
+      "outputContract": "vip.shadow_review.result/1.0"
+    }
+  },
+  "validShadowReviewResult": {
+    "contract": "vip.shadow_review.result/1.0",
+    "taskId": "shadow-task-0001",
+    "correlationId": "correlation-0001",
+    "status": "completed",
+    "findings": [
+      {
+        "findingId": "finding-0001",
+        "dimension": "provenance_integrity",
+        "statement": "Provenance is retained.",
+        "evidenceRefs": [
+          "memory:item:001"
+        ],
+        "confidence": 0.9
+      }
+    ],
+    "contradictions": [
+      {
+        "contradictionId": "conflict-0001",
+        "leftEvidenceRef": "memory:item:001",
+        "rightEvidenceRef": "memory:item:002",
+        "description": "Claims conflict.",
+        "adjudication": "unadjudicated"
+      }
+    ],
+    "seatOutputs": [
+      {
+        "seatId": "gpt",
+        "summary": "Coverage bounded.",
+        "findingIds": [
+          "finding-0001"
+        ],
+        "limitations": []
+      },
+      {
+        "seatId": "claude",
+        "summary": "Provenance intact.",
+        "findingIds": [
+          "finding-0001"
+        ],
+        "limitations": []
+      },
+      {
+        "seatId": "grok",
+        "summary": "No mutation path.",
+        "findingIds": [],
+        "limitations": [
+          "No live adversarial execution."
+        ]
+      }
+    ],
+    "disagreements": [
+      "Seats differ on materiality."
+    ],
+    "recommendations": [
+      "Keep conflict unadjudicated."
+    ],
+    "degradedComponents": [],
+    "limitations": [
+      "Shadow-only review."
+    ],
+    "startedAt": "2026-12-17T07:01:00.000Z",
+    "completedAt": "2026-12-17T07:02:00.000Z",
+    "authority": {
+      "classification": "advisory_only",
+      "voting": false,
+      "mayMutateVoxis": false,
+      "mayInvokeForge": false
+    }
+  },
+  "invalidVectors": [
+    {
+      "name": "sender-spoofing",
+      "kind": "envelope",
+      "mutate": "sender",
+      "value": "coe",
+      "valid": false
+    },
+    {
+      "name": "task-submit-reversed-direction",
+      "kind": "envelope",
+      "mutate": "direction",
+      "value": {
+        "sender": "coe",
+        "recipient": "voxis"
+      },
+      "valid": false
+    },
+    {
+      "name": "unknown-envelope-field",
+      "kind": "envelope",
+      "mutate": "extra",
+      "value": true,
+      "valid": false
+    },
+    {
+      "name": "missing-idempotency-key",
+      "kind": "envelope",
+      "mutate": "idempotencyKey",
+      "value": null,
+      "valid": false
+    },
+    {
+      "name": "fourth-seat-assignment",
+      "kind": "task",
+      "mutate": "seat",
+      "value": "voxis",
+      "valid": false
+    },
+    {
+      "name": "mutation-authority",
+      "kind": "result",
+      "mutate": "mayMutateVoxis",
+      "value": true,
+      "valid": false
+    },
+    {
+      "name": "forge-authority",
+      "kind": "result",
+      "mutate": "mayInvokeForge",
+      "value": true,
+      "valid": false
+    }
+  ]
+}
