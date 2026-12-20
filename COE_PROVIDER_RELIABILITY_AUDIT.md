@@ -262,3 +262,7 @@ OpenAI-compatible, Anthropic, and Ollama propose calls were exercised against lo
 - A non-abort synthesis failure still completes through the heuristic judge. `synthesis.fallback` remains the measurement point.
 - Multi-user auth, the Dynamic Competence Controller, and Vision integration were not started.
 - Forge is not started by a verdict.
+
+## Historical status clarification — 2026-12-19
+
+Sections 1–10 record the original 2026-12-04 audit baseline and its recommendation; they are historical findings, not a current-state verdict. Sections 11–12 record the subsequent remediation and run-lifecycle work at that time. The repository has since advanced further. Use the current source tree, the W3/W4 design documents, and `docs/intelligence-orchestration/COE_COLLABORATION_AND_SCOPE_ROADMAP.md` for current architecture status. The original recommendation to block the Dynamic Competence Controller must not be treated as an unreviewed current gate.

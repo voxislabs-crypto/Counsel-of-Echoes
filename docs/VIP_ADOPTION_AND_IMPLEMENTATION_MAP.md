@@ -117,3 +117,7 @@ Both repositories had pre-existing working-tree modifications at inspection time
 - CoE branch: `provider-apis-hardening-followup`
 
 Those modifications are unrelated/ongoing work and must be preserved. This adoption record is additive. No branch switch, reset, stash, commit, push, provider setting change, or live service restart is authorized by this work.
+
+## Workspace synchronization update — 2026-12-19
+
+The workspace-safety restriction in section 7 described the scope and authorization state of the original VIP adoption work. A later explicit user instruction authorized synchronization of the current CoE working tree. That baseline was committed as `f18263d` and pushed to `origin/provider-apis-hardening-followup`. This repository synchronization did not activate VIP runtime wiring, provision service credentials, mount routes, start workers, or invoke Voxis state mutation.

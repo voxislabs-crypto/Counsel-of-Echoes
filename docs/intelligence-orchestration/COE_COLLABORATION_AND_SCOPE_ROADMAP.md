@@ -176,3 +176,9 @@ As of this handoff:
 - `src/intelligence/executionAdapters.ts` and `src/intelligence/roundTableSession.ts` — isolated W4 execution adapters and conversational lifecycle.
 
 **Next engineering action:** complete the integration-point audit and define the CouncilService collaboration contract before implementing the new workbench.
+
+## Baseline synchronization completed (2026-12-19)
+
+The baseline synchronization is complete. Commit `f18263d` (`feat: add adaptive orchestration foundations and roadmap`) is pushed to `origin/provider-apis-hardening-followup`; local and remote HEAD are aligned (0 ahead / 0 behind). Verification on this tree: TypeScript build passed; all 421 tests passed; W4 deterministic evaluation passed 8/8; W3 intelligence evaluation passed 10/10. These deterministic results establish contract/routing/stage invariants, not full-model collaborative quality.
+
+The two generated JSON files under `data/reliability/` and `data/reliability/packets/` were intentionally left untracked. `data/reliability/PLUMBING.md` identifies them as mock plumbing validation output and explicitly says not to record the generated blind packet as a human review or benchmark result.
