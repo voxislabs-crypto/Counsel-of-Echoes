@@ -104,7 +104,7 @@ export class RunStore {
     await this.persist(record);
   }
 
-  async appendEvent(runId: string, event: Omit<CouncilEvent, "eventId" | "seq" | "ts">): Promise<CouncilEvent> {
+  async appendEvent(runId: string, event: Omit<CouncilEvent, "eventId" | "seq" | "ts" | "runId"> & { runId?: string }): Promise<CouncilEvent> {
     const record = this.requireRun(runId);
     const fullEvent = councilEventSchema.parse({
       ...event,

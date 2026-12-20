@@ -14,6 +14,7 @@ import { readRuntimeConfig } from "../providers/index.js";
 import { ProviderRegistry } from "../providers/registry.js";
 import { SeatBindingStore } from "../providers/seatBindings.js";
 import { RunStore } from "../store/runStore.js";
+import { ImprovementRegistry } from "../intelligence/improvementRegistry.js";
 import { createApp } from "./app.js";
 
 test("conversation http create, reply, deliberate, and missing id", async () => {
@@ -38,6 +39,34 @@ test("conversation http create, reply, deliberate, and missing id", async () => 
   await providerRegistry.updateModels("openai", ["test-model"]);
   const seatBindings = new SeatBindingStore(path.join(dir, "settings"));
   await seatBindings.initialize();
+  const improvements = new ImprovementRegistry({ baseDir: path.join(dir, "improvements") });
+  await improvements.initialize();
+  const improvement = await improvements.create({
+    projectId: "project_voxis",
+    sessionId: "session_12345678",
+    sourceRunId: "run_12345678",
+    investigationRunIds: [],
+    contributingSeats: ["gpt", "claude", "grok"],
+    parentFindingId: null,
+    relatedFindingIds: [],
+    proposalRefs: [],
+    revisionRefs: [],
+    objective: "Improve persona continuity.",
+    relationship: "adjacent",
+    category: "performance",
+    severity: "medium",
+    priority: "normal",
+    summary: "Potential redundant memory retrieval.",
+    rationale: "The same context may be fetched more than once.",
+    suggestedNextStep: "Profile the retrieval path.",
+    confidence: 0.6,
+    hypothesisOnly: true,
+    locations: [{ path: "src/memory/retrieval.ts", startLine: 10, endLine: 20, symbol: "retrieve" }],
+    evidence: [{ evidenceId: "evidence_12345678", kind: "artifact_location", description: "Potential duplicate retrieval call.", sourceRef: null, confidence: 0.6 }],
+    sourceSnapshotId: "snapshot_12345678",
+    sourceRevision: "abc123",
+    sourceArtifacts: [{ path: "src/memory/retrieval.ts", sha256: "a".repeat(64) }]
+  });
   const server = http.createServer(createApp({
     council,
     store: runs,
@@ -45,7 +74,8 @@ test("conversation http create, reply, deliberate, and missing id", async () => 
     evals,
     conversations: service,
     providerRegistry,
-    seatBindings
+    seatBindings,
+    improvements
   }));
 
   try {
@@ -53,6 +83,23 @@ test("conversation http create, reply, deliberate, and missing id", async () => 
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("missing port");
     const base = `http://127.0.0.1:${address.port}`;
+
+    const listedImprovements = await request(base, "/api/improvements?projectId=project_voxis&status=observed");
+    assert.equal(listedImprovements.status, 200);
+    assert.equal((listedImprovements.body.improvements as unknown[]).length, 1);
+    const fetchedImprovement = await request(base, `/api/improvements/${improvement.findingId}`);
+    assert.equal(fetchedImprovement.status, 200);
+    const triagedImprovement = await request(base, `/api/improvements/${improvement.findingId}/status`, {
+      method: "PATCH",
+      body: { status: "triaged", reason: "User requested initial triage." }
+    });
+    assert.equal(triagedImprovement.status, 200);
+    assert.equal((triagedImprovement.body.improvement as { status: string }).status, "triaged");
+    const invalidValidation = await request(base, `/api/improvements/${improvement.findingId}/status`, {
+      method: "PATCH",
+      body: { status: "validated", reason: "Attempt to validate an unconfirmed hypothesis." }
+    });
+    assert.equal(invalidValidation.status, 409);
 
     const listedProviders = await request(base, "/api/providers");
     assert.equal(listedProviders.status, 200);

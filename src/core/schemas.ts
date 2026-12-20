@@ -2,6 +2,7 @@ import { z } from "zod";
 import { agentIds, type AgentId } from "./agents.js";
 import { evidenceFindingSchema, type EvidenceBundle } from "../research/schemas.js";
 import { advisoryPacketSchema } from "../intelligence/advisory.js";
+import { collaborationEventTypeSchema, validateCollaborationEventPayload } from "../intelligence/collaborationSchemas.js";
 
 export const agentIdSchema = z.enum(agentIds);
 
@@ -142,7 +143,8 @@ export const councilEventTypeSchema = z.enum([
   "run.failed",
   "voxis.context",
   "voxis.write",
-  "advisory.input"
+  "advisory.input",
+  ...collaborationEventTypeSchema.options
 ]);
 
 export const councilEventSchema = z.object({
@@ -153,6 +155,14 @@ export const councilEventSchema = z.object({
   type: councilEventTypeSchema,
   agentId: agentIdSchema.optional(),
   payload: z.record(z.string(), z.unknown())
+}).superRefine((event, context) => {
+  if (event.type.startsWith("collaboration.") && !validateCollaborationEventPayload(event.type, event.payload)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["payload"],
+      message: `Invalid payload for collaboration event type: ${event.type}`
+    });
+  }
 });
 
 export const runStatusSchema = z.enum(["pending", "running", "completed", "failed"]);

@@ -68,6 +68,10 @@ export class CouncilService {
     this.voxis = voxis;
   }
 
+  createCollaborationProviders(modeOverride?: ProviderMode): CouncilProvider[] {
+    return this.createRunProviders(modeOverride);
+  }
+
   cancelRun(runId: string): boolean {
     const controller = this.runControllers.get(runId);
     if (!controller || controller.signal.aborted) return false;

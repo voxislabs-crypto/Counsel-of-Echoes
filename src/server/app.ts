@@ -16,6 +16,7 @@ import {
   type SeatBindingStore,
 } from "../providers/seatBindings.js";
 import { EvalService } from "../evals/service.js";
+import { ImprovementRegistry, ImprovementRegistryError, improvementLifecycleSchema } from "../intelligence/improvementRegistry.js";
 import {
   ConversationNotFound,
   ConversationPersistError,
@@ -35,6 +36,7 @@ type AppDependencies = {
   conversations: ConversationService;
   providerRegistry?: ProviderRegistry;
   seatBindings?: SeatBindingStore;
+  improvements?: ImprovementRegistry;
 };
 
 export function createApp({
@@ -45,6 +47,7 @@ export function createApp({
   conversations,
   providerRegistry,
   seatBindings,
+  improvements,
 }: AppDependencies) {
   const app = express();
   const publicDir = path.resolve(process.cwd(), "public");
@@ -333,6 +336,74 @@ export function createApp({
     response.json({
       runs: store.listRuns(),
     });
+  });
+
+  app.get("/api/improvements", (request, response) => {
+    if (!improvements) {
+      response.status(503).json({ message: "Improvement registry is unavailable." });
+      return;
+    }
+    const statusValue = typeof request.query.status === "string" ? request.query.status : undefined;
+    const status = statusValue === undefined ? undefined : improvementLifecycleSchema.safeParse(statusValue);
+    if (status && !status.success) {
+      response.status(400).json({ message: "Unknown improvement status." });
+      return;
+    }
+    const projectId = typeof request.query.projectId === "string" ? request.query.projectId : undefined;
+    const sessionId = typeof request.query.sessionId === "string" ? request.query.sessionId : undefined;
+    if ((projectId && projectId.length > 160) || (sessionId && sessionId.length > 160)) {
+      response.status(400).json({ message: "Improvement filters are too long." });
+      return;
+    }
+    response.json({
+      improvements: improvements.list({
+        ...(projectId ? { projectId } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        ...(status?.success ? { status: status.data } : {})
+      })
+    });
+  });
+
+  app.get("/api/improvements/:findingId", (request, response) => {
+    if (!improvements) {
+      response.status(503).json({ message: "Improvement registry is unavailable." });
+      return;
+    }
+    const finding = improvements.get(request.params.findingId);
+    if (!finding) {
+      response.status(404).json({ message: "Improvement finding not found." });
+      return;
+    }
+    response.json({ improvement: finding });
+  });
+
+  app.patch("/api/improvements/:findingId/status", async (request, response) => {
+    if (!improvements) {
+      response.status(503).json({ message: "Improvement registry is unavailable." });
+      return;
+    }
+    const status = improvementLifecycleSchema.safeParse(request.body?.status);
+    const reason = typeof request.body?.reason === "string" ? request.body.reason.trim() : "";
+    if (!status.success || !reason || reason.length > 4000) {
+      response.status(400).json({ message: "A valid status and concise transition rationale are required." });
+      return;
+    }
+    try {
+      const improvement = await improvements.transition(
+        request.params.findingId,
+        status.data,
+        "user",
+        reason
+      );
+      response.json({ improvement });
+    } catch (error) {
+      const statusCode = error instanceof ImprovementRegistryError
+        ? error.code === "NOT_FOUND" ? 404 : 409
+        : 400;
+      response.status(statusCode).json({
+        message: errorMessage(error, "Improvement status could not be updated.")
+      });
+    }
   });
 
   app.get("/api/runs/:runId", async (request, response) => {

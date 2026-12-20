@@ -14,6 +14,7 @@ import { createConversationCompleter } from "./providers/conversationComplete.js
 import { forgeBridgeFromEnv } from "./forge/bridge.js";
 import { ProviderRegistry } from "./providers/registry.js";
 import { SeatBindingStore } from "./providers/seatBindings.js";
+import { ImprovementRegistry } from "./intelligence/improvementRegistry.js";
 
 async function main() {
   const config = readRuntimeConfig();
@@ -28,6 +29,8 @@ async function main() {
   const evalStore = new EvalStore();
   await evalStore.initialize();
   const evals = new EvalService(council, config, evalStore);
+  const improvements = new ImprovementRegistry();
+  await improvements.initialize();
   const conversationStore = new ConversationStore();
   await conversationStore.initialize();
   let forge = forgeBridgeFromEnv();
@@ -47,7 +50,7 @@ async function main() {
     { forge }
   );
   conversations.watchRuns(store);
-  const app = createApp({ council, store, config, evals, conversations, providerRegistry, seatBindings });
+  const app = createApp({ council, store, config, evals, conversations, providerRegistry, seatBindings, improvements });
   const server = http.createServer(app);
 
   const presence = new RunPresence({
