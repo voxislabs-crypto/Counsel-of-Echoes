@@ -122,7 +122,7 @@ function parseBindings(value: unknown): SeatBinding[] {
     if (!item || typeof item !== "object") throw new Error("Each seat binding must be an object.");
     const binding = item as Record<string, unknown>;
     if (!councilSeatIds.includes(binding.seatId as (typeof councilSeatIds)[number])
-      || !["openai", "anthropic", "xai", "groq", "nvidia", "openrouter", "ollama"].includes(String(binding.providerId))
+      || !["openai", "anthropic", "xai", "groq", "nvidia", "openrouter", "cohere", "cloudflare", "ollama"].includes(String(binding.providerId))
       || typeof binding.modelId !== "string" || !binding.modelId.trim() || binding.modelId.length > 200) {
       throw new Error("A seat binding has an invalid seat, provider, or model.");
     }

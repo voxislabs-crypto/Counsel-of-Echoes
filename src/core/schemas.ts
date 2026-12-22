@@ -162,6 +162,35 @@ export const councilEventSchema = z.object({
       path: ["payload"],
       message: `Invalid payload for collaboration event type: ${event.type}`
     });
+    return;
+  }
+
+  if (event.type === "collaboration.negotiation.thread.opened") {
+    const thread = event.payload.thread as { runId?: string; lastEventSeq?: number; openedBySeatId?: string | null };
+    if (thread.runId !== event.runId || thread.lastEventSeq !== event.seq) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["payload", "thread"], message: "Opened thread must belong to the event run and record its committed sequence." });
+    }
+    if (event.agentId && thread.openedBySeatId && event.agentId !== thread.openedBySeatId) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["agentId"], message: "Event actor must match the thread opener." });
+    }
+  }
+
+  if (event.type === "collaboration.negotiation.action.applied") {
+    const action = event.payload.action as { actorSeatId?: string };
+    const nextThread = event.payload.nextThread as { runId?: string; lastEventSeq?: number };
+    if (nextThread.runId !== event.runId || nextThread.lastEventSeq !== event.seq) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["payload", "nextThread"], message: "Negotiation transition must belong to the event run and record its committed sequence." });
+    }
+    if (event.agentId && event.agentId !== action.actorSeatId) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["agentId"], message: "Event actor must match the negotiation action actor." });
+    }
+  }
+
+  if (event.type === "collaboration.work.queued") {
+    const item = event.payload.item as { runId?: string };
+    if (item.runId !== event.runId) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["payload", "item"], message: "Queued work item must belong to the event run." });
+    }
   }
 });
 
@@ -193,6 +222,7 @@ export type RunRecord = {
   createdAt: string;
   updatedAt: string;
   events: CouncilEvent[];
+  eventIdempotency?: Record<string, { digest: string; eventId: string; seq: number }>;
   proposals: Proposal[];
   critiques: Critique[];
   synthesis?: Synthesis;

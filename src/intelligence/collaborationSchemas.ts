@@ -1,4 +1,10 @@
 import { z } from "zod";
+import {
+  negotiationActionSchema,
+  negotiationActionKindSchema,
+  negotiationThreadSchema,
+  seatWorkItemSchema
+} from "./collaborationFabricContracts.js";
 const id = z.string().trim().min(8).max(160);
 const shortText = z.string().trim().min(1).max(2000);
 const relativePath = z.string().trim().min(1).max(500)
@@ -260,7 +266,63 @@ export const collaborationEventPayloadSchemas = {
   "collaboration.verification.completed": z.object({ revisionId: id, status: z.enum(["passed", "failed", "blocked", "not_run"]), evidenceRefs: z.array(id).max(100), note: shortText }).strict(),
   "collaboration.budget.warning": z.object({ scopeId: id, budget: shortText, consumed: z.number().nonnegative(), limit: z.number().positive() }).strict(),
   "collaboration.stopped": z.object({ scopeId: id, reason: z.enum(["user_cancelled", "policy_stop", "budget_exhausted", "deadline", "provider_failure", "needs_input"]), completedLoops: z.array(collaborationLoopIdSchema), remainingWork: z.array(shortText), handoffEligible: z.boolean() }).strict(),
-  "collaboration.completed": z.object({ scopeId: id, sourceRunId: id, finalRevisionId: id.nullable(), handoffEligible: z.boolean(), unresolvedDissent: z.array(shortText), residualRisks: z.array(shortText) }).strict()
+  "collaboration.completed": z.object({ scopeId: id, sourceRunId: id, finalRevisionId: id.nullable(), handoffEligible: z.boolean(), unresolvedDissent: z.array(shortText), residualRisks: z.array(shortText) }).strict(),
+  "collaboration.negotiation.thread.opened": z.object({ thread: negotiationThreadSchema }).strict(),
+  "collaboration.negotiation.action.applied": z.object({
+    action: negotiationActionSchema,
+    previousThreadVersion: z.number().int().nonnegative(),
+    nextThread: negotiationThreadSchema
+  }).strict().superRefine((event, context) => {
+    if (event.action.threadId !== event.nextThread.threadId ||
+        event.action.expectedThreadVersion !== event.previousThreadVersion ||
+        event.nextThread.version !== event.previousThreadVersion + 1) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["nextThread"], message: "Applied negotiation action must advance the referenced thread by exactly one version." });
+    }
+    if (event.action.protocolId !== event.nextThread.protocolId ||
+        event.action.protocolVersion !== event.nextThread.protocolVersion) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["action"], message: "Negotiation action must use the thread's exact protocol identity and version." });
+    }
+    if (!event.nextThread.participantSeatIds.includes(event.action.actorSeatId)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["action", "actorSeatId"], message: "Negotiation action actor must be a participant in the thread." });
+    }
+    if (event.action.basedOnBoardSeq >= event.nextThread.lastEventSeq) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["action", "basedOnBoardSeq"], message: "Negotiation action must be based on a cursor preceding its committed event." });
+    }
+  }),
+  "collaboration.negotiation.action.rejected": z.object({
+    threadId: id,
+    actorSeatId: z.enum(["gpt", "claude", "grok"]),
+    actionKind: negotiationActionKindSchema,
+    basedOnThreadVersion: z.number().int().nonnegative(),
+    reason: shortText
+  }).strict(),
+  "collaboration.work.queued": z.object({ item: seatWorkItemSchema }).strict(),
+  "collaboration.work.started": z.object({
+    workItemId: id,
+    leaseId: id,
+    workerId: shortText,
+    seatId: z.enum(["gpt", "claude", "grok"]),
+    attempt: z.number().int().positive(),
+    leaseExpiresAt: z.string().datetime(),
+    startedAt: z.string().datetime()
+  }).strict(),
+  "collaboration.work.completed": z.object({
+    workItemId: id,
+    leaseId: id,
+    seatId: z.enum(["gpt", "claude", "grok"]),
+    attempt: z.number().int().positive(),
+    resultEventIds: z.array(id).max(50),
+    completedAt: z.string().datetime()
+  }).strict(),
+  "collaboration.work.failed": z.object({
+    workItemId: id,
+    leaseId: id,
+    seatId: z.enum(["gpt", "claude", "grok"]),
+    attempt: z.number().int().positive(),
+    retryable: z.boolean(),
+    reason: shortText,
+    failedAt: z.string().datetime()
+  }).strict()
 } satisfies Record<string, z.ZodTypeAny>;
 
 export const collaborationEventTypeSchema = z.enum(Object.keys(collaborationEventPayloadSchemas) as [keyof typeof collaborationEventPayloadSchemas, ...(keyof typeof collaborationEventPayloadSchemas)[]]);

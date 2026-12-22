@@ -1,5 +1,7 @@
 import "dotenv/config";
 import { readRuntimeConfig } from "../providers/index.js";
+import { ProviderRegistry } from "../providers/registry.js";
+import { SeatBindingStore } from "../providers/seatBindings.js";
 import { RunStore } from "../store/runStore.js";
 import { CouncilService } from "../core/council.js";
 import { EvalStore } from "./store.js";
@@ -11,7 +13,7 @@ async function main() {
   const config = readRuntimeConfig();
   const modeArg = process.argv.find((arg) => arg === "--mode");
   const modeValue = modeArg ? process.argv[process.argv.indexOf(modeArg) + 1] : undefined;
-  const mode = modeValue === "live" || modeValue === "ollama" ? modeValue : modeValue === "mock" ? "mock" : config.providerMode;
+  const mode = modeValue === "live" || modeValue === "ollama" ? modeValue : modeValue === "mock" ? "mock" : undefined;
   const suiteArg = process.argv.find((arg) => arg === "--suite");
   const suiteValue = suiteArg ? process.argv[process.argv.indexOf(suiteArg) + 1] : undefined;
   const suite = suiteValue === "benchmark" ? "benchmark" : "default";
@@ -21,7 +23,11 @@ async function main() {
   const runStore = new RunStore();
   await runStore.initialize();
 
-  const council = new CouncilService(runStore, config);
+  const providerRegistry = new ProviderRegistry();
+  await providerRegistry.initialize();
+  const seatBindings = new SeatBindingStore();
+  await seatBindings.initialize();
+  const council = new CouncilService(runStore, config, undefined, providerRegistry, seatBindings);
   const evalStore = new EvalStore();
   const evalService = new EvalService(council, config, evalStore);
   const result = await evalService.runSuite({

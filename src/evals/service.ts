@@ -1,4 +1,5 @@
-import { createProviderForAgent, type RuntimeConfig } from "../providers/index.js";
+import { providerModeFor, type RuntimeConfig } from "../providers/index.js";
+import type { CouncilProvider } from "../providers/types.js";
 import type { AgentId } from "../core/agents.js";
 import type { ProviderMode } from "../providers/types.js";
 import { CouncilService } from "../core/council.js";
@@ -35,7 +36,9 @@ export class EvalService {
 
   async runSuite(options?: { mode?: ProviderMode; cases?: EvalCase[] }): Promise<EvalSuiteResult> {
     await this.store.initialize();
-    const mode = options?.mode ?? this.config.providerMode;
+    const providers = this.council.createCollaborationProviders(options?.mode);
+    const mode = providerModeFor(providers);
+    const baselineProvider = providers.find((provider) => provider.agentId === this.config.baselineAgent) ?? providers[0];
     const cases = options?.cases ?? defaultEvalCases;
     const results = [];
 
@@ -43,7 +46,7 @@ export class EvalService {
       const councilRun = await this.council.runAndWait({
         question: caseInput.question,
         context: caseInput.context,
-        mode,
+        ...(options?.mode ? { mode: options.mode } : {}),
         research: Boolean(caseInput.groundTruth)
       });
 
@@ -51,7 +54,7 @@ export class EvalService {
         throw new Error(formatMissingSynthesis(councilRun));
       }
 
-      const baseline = await this.runBaseline(caseInput, mode, councilRun.evidence);
+      const baseline = await this.runBaseline(caseInput, baselineProvider, councilRun.evidence);
       const councilScore = scoreCouncil(caseInput, councilRun.synthesis);
       const baselineScore = scoreBaseline(caseInput, baseline);
       const deliberationMetrics = deriveDeliberationMetrics(councilRun.synthesis, councilRun.critiques);
@@ -127,8 +130,7 @@ export class EvalService {
     return parsed;
   }
 
-  private async runBaseline(caseInput: EvalCase, mode: ProviderMode, evidence?: EvidenceBundle): Promise<BaselineResult> {
-    const provider = createProviderForAgent(this.config, this.config.baselineAgent, mode);
+  private async runBaseline(caseInput: EvalCase, provider: CouncilProvider, evidence?: EvidenceBundle): Promise<BaselineResult> {
     const proposal = await provider.propose({
       question: caseInput.question,
       context: caseInput.context,

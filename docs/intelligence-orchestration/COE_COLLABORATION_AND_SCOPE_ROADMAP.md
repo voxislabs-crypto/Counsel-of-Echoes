@@ -168,6 +168,8 @@ As of this handoff:
 - `NEXT_STEPS.md` — operational notes and earlier milestones; see this roadmap for the consolidated collaboration direction.
 - `docs/intelligence-orchestration/WORKSTREAM_3_DESIGN.md` — W3 task understanding and capability orchestration.
 - `docs/intelligence-orchestration/WORKSTREAM_4_ADAPTIVE_DELIBERATION_DESIGN.md` — W4 modes, seat briefs, controller, adapters, evaluation, and activation boundary.
+- `docs/intelligence-orchestration/COE_COLLABORATION_CONTRACT.md` — engineering scope, artifact, finding, challenge, revision, and Forge-handoff contracts.
+- `docs/intelligence-orchestration/COE_REACTIVE_COLLABORATION_FABRIC.md` — reactive Blackboard, negotiation protocol, work scheduling, notification, and transport boundaries.
 - `docs/intelligence-orchestration/W4_5_HELPER_BENCHMARK_2026-12-17.md` — bounded helper admission evidence.
 - `COUNCIL_STAGE_ZERO_AUDIT.md` — historical 2026-12-04 snapshot; its statements about missing provider modules predate the current W3/W4 work.
 - `docs/VIP_ADOPTION_AND_IMPLEMENTATION_MAP.md` — separate VIP integration and activation boundary.
@@ -175,10 +177,16 @@ As of this handoff:
 - `src/forge/investigate.ts`, `src/forge/seatFinding.ts`, `src/forge/diffReview.ts` — existing engineering investigation/review loops.
 - `src/intelligence/executionAdapters.ts` and `src/intelligence/roundTableSession.ts` — isolated W4 execution adapters and conversational lifecycle.
 
-**Next engineering action:** complete the integration-point audit and define the CouncilService collaboration contract before implementing the new workbench.
+**Next engineering action:** harden RunStore append/replay semantics, then implement the first in-process Blackboard projection and issue-scoped negotiation protocol against the new fabric contracts.
 
 ## Baseline synchronization completed (2026-12-19)
 
 The baseline synchronization is complete. Commit `f18263d` (`feat: add adaptive orchestration foundations and roadmap`) is pushed to `origin/provider-apis-hardening-followup`; local and remote HEAD are aligned (0 ahead / 0 behind). Verification on this tree: TypeScript build passed; all 421 tests passed; W4 deterministic evaluation passed 8/8; W3 intelligence evaluation passed 10/10. These deterministic results establish contract/routing/stage invariants, not full-model collaborative quality.
 
 The two generated JSON files under `data/reliability/` and `data/reliability/packets/` were intentionally left untracked. `data/reliability/PLUMBING.md` identifies them as mock plumbing validation output and explicitly says not to record the generated blind packet as a human review or benchmark result.
+
+## Reactive collaboration fabric direction agreed (2026-12-20)
+
+The architecture is extended by `COE_REACTIVE_COLLABORATION_FABRIC.md`. The agreed boundary is: existing provider/seat adapters and evidence-source adapters; a first-class negotiation protocol engine; an authoritative Blackboard built over the run event history; a reactive scheduler that produces targeted, bounded seat work; and a separate Forge execution boundary. Engineering Council is the first target. Conversational Round Table keeps its existing user-directed behavior.
+
+The first contract increment is present in `src/intelligence/collaborationFabricContracts.ts`, with typed negotiation thread/action, seat work item, wake notice, cursor, snapshot, Blackboard, notification, protocol, protocol-adapter, and scheduler contracts. New negotiation/work event payloads are registered in `collaborationSchemas.ts`. RunStore persists before notification and supports per-run serialized writes, replay cursors, idempotency, and expected-head compare-and-append within one Node.js process. Stage 1 now includes `RunStoreBlackboardAdapter` in `src/intelligence/collaborationBlackboard.ts`: it rebuilds shared snapshots from paginated RunStore history, projects negotiation thread versions and active queued/leased work, tracks contribution/finding/revision references, exposes event pages, and delegates validated idempotent appends to RunStore. Three focused adapter tests cover replay/rebuild, negotiation version projection, work lease projection, idempotent append, payload rejection, and invalid cursors/scopes. The TypeScript build passes and the full serial suite passes 459 tests across 72 files; `git diff --check` reports no whitespace errors (only existing LF/CRLF normalization warnings). Private seat workspace isolation, negotiation protocol runtime, reactive scheduling, cloud services, and brokers are not implemented or activated. The JSON RunStore remains single-process and is not a distributed database. No commits or pushes were made.

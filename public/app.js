@@ -663,7 +663,7 @@ async function loadSettings() {
 
 function renderProviderCards() {
   providerCards?.replaceChildren();
-  const names = { openai: "OpenAI", anthropic: "Anthropic", xai: "xAI", groq: "Groq", nvidia: "NVIDIA", openrouter: "OpenRouter", ollama: "Ollama" };
+  const names = { openai: "OpenAI", anthropic: "Anthropic", xai: "xAI", groq: "Groq", nvidia: "NVIDIA", openrouter: "OpenRouter", cohere: "Cohere", cloudflare: "Cloudflare Workers AI", ollama: "Ollama" };
   for (const provider of state.providers) {
     const card = document.createElement("article");
     card.className = "provider-card";
@@ -691,6 +691,11 @@ function renderProviderCards() {
     endpointLabel.textContent = provider.providerId === "ollama" ? "Local endpoint" : "API endpoint";
     endpointLabel.append(endpoint);
     card.append(endpointLabel);
+    if (provider.providerId === "cloudflare") {
+      const endpointHint = document.createElement("small");
+      endpointHint.textContent = "Replace {account_id} with your Cloudflare account ID before testing or assigning this provider.";
+      card.append(endpointHint);
+    }
 
     let apiKey;
     if (provider.providerId !== "ollama") {
