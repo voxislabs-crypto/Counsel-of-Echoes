@@ -11,3 +11,11 @@ data/evals/
 data/conversations/
 npm-debug.log*
 tmp/
+
+# Generated reliability benchmark runs and reviewer packets
+data/reliability/*.json
+data/reliability/packets/
+
+# Local reliability run artifacts (keep generated packets out of source control)
+data/reliability/*.json
+data/reliability/packets/
