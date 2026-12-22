@@ -7,6 +7,7 @@ import type { ProviderMode } from "../providers/types.js";
 import { agentProfiles } from "../core/agents.js";
 import {
   discoverProviderModels,
+  testCloudflareConnection,
   providerIds,
   type ProviderId,
   type ProviderRegistry,
@@ -239,7 +240,15 @@ export function createApp({
           .json({ message: "Enter an API key before testing this provider." });
         return;
       }
-      const models = await discoverProviderModels(providerId, endpoint, apiKey);
+      let models: string[];
+      if (providerId === "cloudflare") {
+        if (!apiKey) throw new Error("Enter an API key before testing this provider.");
+        const model = config.cloudflareModel ?? "@cf/zai-org/glm-4.7-flash";
+        await testCloudflareConnection(endpoint, apiKey, model);
+        models = [model];
+      } else {
+        models = await discoverProviderModels(providerId, endpoint, apiKey);
+      }
       if (models.length === 0) {
         await providerRegistry.recordConnectionTest(providerId, false);
         response
@@ -263,8 +272,7 @@ export function createApp({
       response
         .status(400)
         .json({
-          message:
-            "Provider connection test failed. Check the saved endpoint and credentials.",
+          message: providerId === "cloudflare" ? errorMessage(error, "Cloudflare Workers AI connection test failed.") : "Provider connection test failed. Check the saved endpoint and credentials.",
         });
     }
   });

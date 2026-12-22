@@ -12,6 +12,8 @@ const liveKinds = [
   { kind: "groq", agentId: "gpt", path: "/v1/chat/completions" },
   { kind: "nvidia", agentId: "gpt", path: "/v1/chat/completions" },
   { kind: "openrouter", agentId: "gpt", path: "/v1/chat/completions" },
+  { kind: "cohere", agentId: "claude", path: "/v1/chat/completions" },
+  { kind: "cloudflare", agentId: "gpt", path: "/v1/chat/completions" },
   { kind: "anthropic", agentId: "claude", path: "/v1/messages" }
 ] as const;
 

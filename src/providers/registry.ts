@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 
-export const providerIds = ["openai", "anthropic", "xai", "groq", "nvidia", "openrouter", "ollama"] as const;
+export const providerIds = ["openai", "anthropic", "xai", "groq", "nvidia", "openrouter", "cohere", "cloudflare", "ollama"] as const;
 export type ProviderId = (typeof providerIds)[number];
 
 export type ProviderDetails = {
@@ -35,6 +35,8 @@ const DEFAULT_ENDPOINTS: Record<ProviderId, string> = {
   groq: "https://api.groq.com/openai/v1",
   nvidia: "https://integrate.api.nvidia.com/v1",
   openrouter: "https://openrouter.ai/api/v1",
+  cohere: "https://api.cohere.ai/compatibility/v1",
+  cloudflare: "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
   ollama: "http://localhost:11434"
 };
 
@@ -106,6 +108,8 @@ export class ProviderRegistry {
     groqKey?: string;
     nvidiaKey?: string;
     openrouterKey?: string;
+    cohereKey?: string;
+    cloudflareKey?: string;
     ollamaUrl: string;
     openAiModel: string;
     anthropicModel: string;
@@ -113,6 +117,8 @@ export class ProviderRegistry {
     groqModel?: string;
     nvidiaModel?: string;
     openrouterModel?: string;
+    cohereModel?: string;
+    cloudflareModel?: string;
   }): ProviderDetails[] {
     return providerIds.map((providerId) => {
       const saved = this.state[providerId];
@@ -239,6 +245,7 @@ export class ProviderRegistry {
     groqKey?: string;
     nvidiaKey?: string;
     openrouterKey?: string;
+    cohereKey?: string; cloudflareKey?: string;
     openAiKey?: string; anthropicKey?: string; xAiKey?: string;
   }): string | undefined {
     switch (providerId) {
@@ -248,6 +255,8 @@ export class ProviderRegistry {
       case "groq": return runtime.groqKey;
       case "nvidia": return runtime.nvidiaKey;
       case "openrouter": return runtime.openrouterKey;
+      case "cohere": return runtime.cohereKey;
+      case "cloudflare": return runtime.cloudflareKey;
       case "ollama": return undefined;
     }
   }
@@ -256,6 +265,7 @@ export class ProviderRegistry {
     groqModel?: string;
     nvidiaModel?: string;
     openrouterModel?: string;
+    cohereModel?: string; cloudflareModel?: string;
     openAiModel: string; anthropicModel: string; xAiModel: string;
   }): string[] {
     switch (providerId) {
@@ -265,6 +275,8 @@ export class ProviderRegistry {
       case "groq": return [runtime.groqModel ?? "openai/gpt-oss-120b"];
       case "nvidia": return [runtime.nvidiaModel ?? "nvidia/nemotron-nano-9b-v2"];
       case "openrouter": return [runtime.openrouterModel ?? "openrouter/auto"];
+      case "cohere": return [runtime.cohereModel ?? "command-a-plus-05-2026"];
+      case "cloudflare": return [runtime.cloudflareModel ?? "@cf/zai-org/glm-4.7-flash"];
       case "ollama": return [];
     }
   }
@@ -320,6 +332,23 @@ export class ProviderRegistry {
   }
 }
 
+export async function testCloudflareConnection(endpoint: string, apiKey: string, model: string, fetchImpl: typeof fetch = fetch): Promise<void> {
+  const base = validateEndpoint(endpoint).replace(/\/$/, "");
+  let response: Response;
+  try {
+    response = await fetchImpl(`${base}/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model, messages: [{ role: "user", content: "Reply with the single word OK." }], max_tokens: 8, stream: false }),
+      signal: AbortSignal.timeout(20_000)
+    });
+  } catch { throw new Error("Could not connect to the Cloudflare Workers AI endpoint."); }
+  if (!response.ok) throw new Error(`Cloudflare Workers AI request failed (HTTP ${response.status}). Check token permissions, account access, model availability, and billing.`);
+  let body: unknown;
+  try { body = await response.json(); } catch { throw new Error("Cloudflare returned an invalid chat-completions response."); }
+  if (!body || typeof body !== "object" || !Array.isArray((body as { choices?: unknown }).choices) || (body as { choices: unknown[] }).choices.length === 0) throw new Error("Cloudflare returned no chat completion choices.");
+}
+
 export async function discoverProviderModels(
   providerId: ProviderId,
   endpoint: string,
@@ -350,7 +379,7 @@ export async function discoverProviderModels(
   } catch {
     throw new Error("Provider returned an invalid model catalog.");
   }
-  const rows = providerId === "ollama" ? body.models : body.data;
+  const rows = providerId === "ollama" ? body.models : Array.isArray(body.data) ? body.data : body.models;
   if (!Array.isArray(rows)) throw new Error("Provider returned an invalid model catalog.");
   return rows.flatMap((row) => {
     if (!row || typeof row !== "object") return [];

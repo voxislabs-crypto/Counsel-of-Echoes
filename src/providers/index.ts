@@ -27,6 +27,10 @@ export type RuntimeConfig = {
   nvidiaModel?: string;
   openrouterKey?: string;
   openrouterModel?: string;
+  cohereKey?: string;
+  cohereModel?: string;
+  cloudflareKey?: string;
+  cloudflareModel?: string;
   baselineAgent: AgentId;
   voxisContext: boolean;
   voxisUrl: string;
@@ -53,6 +57,10 @@ export function readRuntimeConfig(): RuntimeConfig {
     nvidiaModel: process.env.NVIDIA_MODEL ?? "nvidia/nemotron-nano-9b-v2",
     openrouterKey: process.env.OPENROUTER_API_KEY,
     openrouterModel: process.env.OPENROUTER_MODEL ?? "openrouter/auto",
+    cohereKey: process.env.COHERE_API_KEY,
+    cohereModel: process.env.COHERE_MODEL ?? "command-a-plus-05-2026",
+    cloudflareKey: process.env.CLOUDFLARE_API_TOKEN,
+    cloudflareModel: process.env.CLOUDFLARE_MODEL ?? "@cf/zai-org/glm-4.7-flash",
     baselineAgent: readBaselineAgent(process.env.COE_BASELINE_AGENT),
     voxisContext: process.env.VOXIS_CONTEXT !== "false",
     voxisUrl: process.env.VOXIS_URL ?? "http://127.0.0.1:3101",

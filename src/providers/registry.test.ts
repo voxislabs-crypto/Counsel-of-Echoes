@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createBoundProviders, providerModeFor, readRuntimeConfig } from "./index.js";
-import { discoverProviderModels, ProviderRegistry } from "./registry.js";
+import { discoverProviderModels, ProviderRegistry, providerIds, testCloudflareConnection } from "./registry.js";
 import { SeatBindingStore } from "./seatBindings.js";
 
 test("provider credentials persist encrypted and are never included in public details", async () => {
@@ -151,6 +151,49 @@ test("saved per-seat Ollama models become the runtime Council providers", async 
   }
 });
 
+test("Cohere and Cloudflare are registered and can back Council seats", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "coe-compatible-providers-"));
+  try {
+    const registry = new ProviderRegistry(dir, "test-only-encryption-secret-that-is-long-enough");
+    await registry.initialize();
+    const runtime = readRuntimeConfig();
+    const available = registry.list(runtime);
+    assert.ok(providerIds.includes("cohere"));
+    assert.ok(providerIds.includes("cloudflare"));
+    assert.equal(available.find((item) => item.providerId === "cohere")?.endpoint, "https://api.cohere.ai/compatibility/v1");
+    assert.equal(available.find((item) => item.providerId === "cohere")?.models[0], "command-a-plus-05-2026");
+    assert.equal(available.find((item) => item.providerId === "cloudflare")?.models[0], "@cf/zai-org/glm-4.7-flash");
+
+    await registry.save("cohere", { apiKey: "cohere-test-key" });
+    await registry.save("cloudflare", {
+      apiKey: "cloudflare-test-token",
+      endpoint: "https://api.cloudflare.com/client/v4/accounts/test-account/ai/v1"
+    });
+    await registry.save("groq", { apiKey: "groq-test-key" });
+    await registry.updateModels("cohere", ["command-a-plus-05-2026"]);
+    await registry.updateModels("cloudflare", ["@cf/zai-org/glm-4.7-flash"]);
+    await registry.updateModels("groq", ["openai/gpt-oss-120b"]);
+
+    const providers = createBoundProviders(runtime, registry, [
+      { seatId: "gpt", providerId: "cohere", modelId: "command-a-plus-05-2026" },
+      { seatId: "claude", providerId: "cloudflare", modelId: "@cf/zai-org/glm-4.7-flash" },
+      { seatId: "grok", providerId: "groq", modelId: "openai/gpt-oss-120b" }
+    ]);
+    assert.equal(providers.find((provider) => provider.agentId === "gpt")?.providerName, "cohere");
+    assert.equal(providers.find((provider) => provider.agentId === "claude")?.endpoint, "https://api.cloudflare.com/client/v4/accounts/test-account/ai/v1");
+    assert.equal(providers.find((provider) => provider.agentId === "claude")?.modelName, "@cf/zai-org/glm-4.7-flash");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Cohere model discovery accepts the provider models response shape", async () => {
+  const models = await discoverProviderModels("cohere", "https://api.cohere.ai/compatibility/v1", "cohere-test-key", async () => {
+    return new Response(JSON.stringify({ models: [{ name: "command-a-plus-05-2026" }] }), { status: 200 });
+  });
+  assert.deepEqual(models, ["command-a-plus-05-2026"]);
+});
+
 function runtimeConfig() {
   return {
     openAiKey: undefined,
@@ -162,3 +205,18 @@ function runtimeConfig() {
     xAiModel: "grok-default"
   };
 }
+
+
+test("Cloudflare connection test uses chat completions instead of unsupported model discovery", async () => {
+  let requestedUrl = ""; let requestBody: Record<string, unknown> = {}; let authorization = "";
+  await testCloudflareConnection("https://api.cloudflare.com/client/v4/accounts/test-account/ai/v1", "cf-test-token", "@cf/zai-org/glm-4.7-flash", async (input, init) => {
+    requestedUrl = String(input); authorization = new Headers(init?.headers).get("authorization") ?? ""; requestBody = JSON.parse(String(init?.body));
+    return new Response(JSON.stringify({ id: "chatcmpl-test", choices: [{ message: { role: "assistant", content: "OK" } }] }), { status: 200 });
+  });
+  assert.equal(requestedUrl, "https://api.cloudflare.com/client/v4/accounts/test-account/ai/v1/chat/completions");
+  assert.equal(authorization, "Bearer cf-test-token"); assert.equal(requestBody.model, "@cf/zai-org/glm-4.7-flash"); assert.equal(requestBody.stream, false);
+});
+
+test("Cloudflare connection test surfaces HTTP status without exposing credentials", async () => {
+  await assert.rejects(testCloudflareConnection("https://api.cloudflare.com/client/v4/accounts/test-account/ai/v1", "cf-secret-token", "@cf/zai-org/glm-4.7-flash", async () => new Response(JSON.stringify({ errors: [{ message: "unauthorized" }] }), { status: 401 })), /HTTP 401/);
+});

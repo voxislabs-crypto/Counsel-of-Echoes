@@ -7,7 +7,7 @@ import { renderEvidenceData } from "../research/service.js";
 import { codeLensLines } from "./codeLens.js";
 import { isProviderAbort, LIVE_COUNCIL_TIMEOUT_MS, openProviderSignal } from "./providerSignal.js";
 
-type LiveProviderKind = "openai" | "anthropic" | "xai" | "groq" | "nvidia" | "openrouter";
+type LiveProviderKind = "openai" | "anthropic" | "xai" | "groq" | "nvidia" | "openrouter" | "cohere" | "cloudflare";
 
 type LiveProviderConfig = {
   kind: LiveProviderKind;
@@ -48,7 +48,11 @@ export class LiveProvider implements CouncilProvider {
             ? "https://integrate.api.nvidia.com/v1"
             : this.config.kind === "openrouter"
               ? "https://openrouter.ai/api/v1"
-              : "https://api.openai.com/v1");
+              : this.config.kind === "cohere"
+                ? "https://api.cohere.ai/compatibility/v1"
+                : this.config.kind === "cloudflare"
+                  ? "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
+                  : "https://api.openai.com/v1");
     return base.replace(/\/$/, "");
   }
 
@@ -283,7 +287,11 @@ export class LiveProvider implements CouncilProvider {
           ? "https://integrate.api.nvidia.com/v1"
           : this.config.kind === "openrouter"
             ? "https://openrouter.ai/api/v1"
-            : "https://api.openai.com/v1")).replace(/\/$/, "")}/chat/completions`;
+            : this.config.kind === "cohere"
+                ? "https://api.cohere.ai/compatibility/v1"
+                : this.config.kind === "cloudflare"
+                  ? "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
+                  : "https://api.openai.com/v1")).replace(/\/$/, "")}/chat/completions`;
 
     const response = await this.fetchJson(endpoint, {
       method: "POST",
