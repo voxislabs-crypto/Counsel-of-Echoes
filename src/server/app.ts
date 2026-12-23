@@ -18,6 +18,9 @@ import {
 } from "../providers/seatBindings.js";
 import { EvalService } from "../evals/service.js";
 import { ImprovementRegistry, ImprovementRegistryError, improvementLifecycleSchema } from "../intelligence/improvementRegistry.js";
+import type { CollaborationBlackboard } from "../intelligence/collaborationFabricContracts.js";
+import { RunStoreBlackboardAdapter } from "../intelligence/collaborationBlackboard.js";
+import { fixturePlanningTool, runPlanningSession } from "../intelligence/planningOrchestrator.js";
 import {
   ConversationNotFound,
   ConversationPersistError,
@@ -38,6 +41,7 @@ type AppDependencies = {
   providerRegistry?: ProviderRegistry;
   seatBindings?: SeatBindingStore;
   improvements?: ImprovementRegistry;
+  blackboard?: CollaborationBlackboard;
 };
 
 export function createApp({
@@ -49,6 +53,7 @@ export function createApp({
   providerRegistry,
   seatBindings,
   improvements,
+  blackboard,
 }: AppDependencies) {
   const app = express();
   const publicDir = path.resolve(process.cwd(), "public");
@@ -423,6 +428,110 @@ export function createApp({
     }
 
     response.json(run);
+  });
+
+  app.get("/api/runs/:runId/blackboard", async (request, response) => {
+    if (!blackboard) {
+      response.status(503).json({ message: "Blackboard runtime is unavailable." });
+      return;
+    }
+    try {
+      const snapshot = await blackboard.readSnapshot({ runId: request.params.runId });
+      response.json({ snapshot });
+    } catch (error) {
+      const message = errorMessage(error, "Blackboard snapshot could not be read.");
+      const status = message.startsWith("Unknown run:") ? 404 : 409;
+      response.status(status).json({ message });
+    }
+  });
+
+  app.get("/api/runs/:runId/blackboard/events", async (request, response) => {
+    if (!blackboard) {
+      response.status(503).json({ message: "Blackboard runtime is unavailable." });
+      return;
+    }
+    const afterSeqRaw = request.query.afterSeq;
+    const limitRaw = request.query.limit;
+    const afterSeq = afterSeqRaw === undefined ? -1 : Number(afterSeqRaw);
+    const limit = limitRaw === undefined ? 100 : Number(limitRaw);
+    if (!Number.isInteger(afterSeq) || afterSeq < -1 ||
+        !Number.isInteger(limit) || limit < 1 || limit > 500) {
+      response.status(400).json({ message: "afterSeq must be an integer >= -1 and limit must be an integer from 1 to 500." });
+      return;
+    }
+    try {
+      response.json(await blackboard.readEvents({
+        runId: request.params.runId,
+        afterSeq,
+        limit
+      }));
+    } catch (error) {
+      const message = errorMessage(error, "Blackboard events could not be read.");
+      const status = message.startsWith("Unknown run:") ? 404 : 409;
+      response.status(status).json({ message });
+    }
+  });
+
+  app.get("/api/runs/:runId/workspace", async (request, response) => {
+    if (!(blackboard instanceof RunStoreBlackboardAdapter)) {
+      response.status(503).json({ message: "Blackboard runtime is unavailable." });
+      return;
+    }
+    try {
+      response.json({ workspace: await blackboard.readCouncilWorkspace({ runId: request.params.runId }) });
+    } catch (error) {
+      const message = errorMessage(error, "Council workspace could not be read.");
+      response.status(message.startsWith("Unknown run:") ? 404 : 409).json({ message });
+    }
+  });
+
+  app.get("/api/runs/:runId/workspace/:seatId", async (request, response) => {
+    if (!(blackboard instanceof RunStoreBlackboardAdapter)) {
+      response.status(503).json({ message: "Blackboard runtime is unavailable." });
+      return;
+    }
+    if (!councilSeatIds.includes(request.params.seatId as (typeof councilSeatIds)[number])) {
+      response.status(400).json({ message: "Seat must be gpt, claude, or grok." });
+      return;
+    }
+    try {
+      response.json(await blackboard.readSeatWorkspace({
+        runId: request.params.runId,
+        seatId: request.params.seatId as (typeof councilSeatIds)[number]
+      }));
+    } catch (error) {
+      const message = errorMessage(error, "Seat workspace could not be read.");
+      response.status(message.startsWith("Unknown run:") ? 404 : 409).json({ message });
+    }
+  });
+
+  app.post("/api/orchestration/plans", async (request, response) => {
+    if (!(blackboard instanceof RunStoreBlackboardAdapter)) {
+      response.status(503).json({ message: "Blackboard runtime is unavailable." });
+      return;
+    }
+    const objective = typeof request.body?.objective === "string" ? request.body.objective.trim() : "";
+    const mode = request.body?.mode ?? "mock";
+    if (mode !== "mock") {
+      response.status(400).json({ message: "This planning example runs on the mock seats. Live and Ollama councils stay on the chamber path." });
+      return;
+    }
+    if (objective.length < 10) {
+      response.status(400).json({ message: "Objective must be at least 10 characters." });
+      return;
+    }
+    try {
+      const result = await runPlanningSession({
+        store,
+        board: blackboard,
+        providers: council.createCollaborationProviders("mock"),
+        objective,
+        tool: fixturePlanningTool()
+      });
+      response.json(result);
+    } catch (error) {
+      response.status(400).json({ message: errorMessage(error, "Planning session failed.") });
+    }
   });
 
   app.post("/api/runs", async (request, response) => {

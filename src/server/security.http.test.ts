@@ -17,11 +17,90 @@ import { readRuntimeConfig } from "../providers/index.js";
 import { ProviderRegistry } from "../providers/registry.js";
 import { SeatBindingStore } from "../providers/seatBindings.js";
 import { RunStore } from "../store/runStore.js";
+import { RunStoreBlackboardAdapter } from "../intelligence/collaborationBlackboard.js";
 import { createApp } from "./app.js";
 import { attachCouncilWebSocket } from "./websocket.js";
 
 const savedCredential = "sk-saved-credential-test-only";
 const encryptionSecret = "test-encryption-key-material-32-bytes-minimum";
+
+test("Blackboard HTTP routes expose replayable snapshots and bounded event pages", async (context) => {
+  const harness = await createHarness(context);
+  const run = harness.store.createRun({
+    question: "Inspect Blackboard runtime routes",
+    context: "",
+    research: false,
+    lens: "general",
+    mode: "mock"
+  });
+  await harness.store.appendEvent(run.runId, {
+    type: "collaboration.artifact.capture_failed",
+    payload: { scopeId: "scope_http_12345678", reason: "Fixture scope." }
+  });
+
+  const snapshot = await request(harness, `/api/runs/${run.runId}/blackboard`);
+  assert.equal(snapshot.status, 200);
+  assert.equal((snapshot.body.snapshot as { scopeId: string }).scopeId, "scope_http_12345678");
+
+  const events = await request(harness, `/api/runs/${run.runId}/blackboard/events?afterSeq=-1&limit=10`);
+  assert.equal(events.status, 200);
+  assert.equal((events.body.events as unknown[]).length, 1);
+
+  const invalid = await request(harness, `/api/runs/${run.runId}/blackboard/events?afterSeq=-2&limit=10`);
+  assert.equal(invalid.status, 400);
+
+  const workspace = await request(harness, `/api/runs/${run.runId}/workspace`);
+  assert.equal(workspace.status, 200);
+  assert.equal((workspace.body.workspace as { scopeId: string }).scopeId, "scope_http_12345678");
+  const seat = await request(harness, `/api/runs/${run.runId}/workspace/voxis`);
+  assert.equal(seat.status, 400);
+});
+
+test("planning route runs the mock blackboard session and refuses a live mode", async (context) => {
+  const harness = await createHarness(context);
+  const rejected = await request(harness, "/api/orchestration/plans", {
+    method: "POST",
+    body: { objective: "Plan the blackboard without writing files.", mode: "live" }
+  });
+  assert.equal(rejected.status, 400);
+  assert.equal(harness.providerRequests.length, 0);
+
+  const planned = await request(harness, "/api/orchestration/plans", {
+    method: "POST",
+    body: { objective: "Plan a read-only blackboard path before any repository edit." }
+  });
+  assert.equal(planned.status, 200);
+  assert.equal(planned.body.forgeInvoked, false);
+  assert.equal(planned.body.forgeAuthority, "none");
+  assert.equal(Array.isArray(planned.body.resolutionTrace), true);
+  assert.equal(harness.providerRequests.length, 0);
+
+  const runId = String(planned.body.runId);
+  const shared = await request(harness, `/api/runs/${runId}/workspace`);
+  assert.equal(shared.status, 200);
+  const sharedJson = JSON.stringify(shared.body.workspace);
+  assert.equal(sharedJson.includes("private-draft:"), false);
+  assert.equal((shared.body.workspace as { contributions: unknown[] }).contributions.length, 3);
+  assert.equal((shared.body.workspace as { challenges: unknown[] }).challenges.length, 3);
+
+  const gpt = await request(harness, `/api/runs/${runId}/workspace/gpt`);
+  const claude = await request(harness, `/api/runs/${runId}/workspace/claude`);
+  const grok = await request(harness, `/api/runs/${runId}/workspace/grok`);
+  assert.equal(gpt.status, 200);
+  assert.equal(claude.status, 200);
+  assert.equal(grok.status, 200);
+  const gptPrivate = JSON.stringify(gpt.body.privateNotes);
+  const claudePrivate = JSON.stringify(claude.body.privateNotes);
+  const grokPrivate = JSON.stringify(grok.body.privateNotes);
+  assert.equal(gptPrivate.includes("private-draft:gpt"), true);
+  assert.equal(gptPrivate.includes("private-draft:claude"), false);
+  assert.equal(claudePrivate.includes("private-draft:claude"), true);
+  assert.equal(claudePrivate.includes("private-draft:gpt"), false);
+  assert.equal(grokPrivate.includes("private-draft:grok"), true);
+  assert.equal(grokPrivate.includes("private-draft:claude"), false);
+  const invalidSeat = await request(harness, `/api/runs/${runId}/workspace/voxis`);
+  assert.equal(invalidSeat.status, 400);
+});
 
 test("provider test rejects caller endpoints before any request can receive saved credentials", async (context) => {
   const harness = await createHarness(context);
@@ -431,6 +510,7 @@ async function createHarness(
     path.join(directory, "conversations"),
   );
   await conversationStore.initialize();
+  const blackboard = new RunStoreBlackboardAdapter(store);
   const conversations = new ConversationService(
     conversationStore,
     council,
@@ -463,6 +543,7 @@ async function createHarness(
       conversations,
       providerRegistry,
       seatBindings,
+      blackboard,
     }),
   );
   attachCouncilWebSocket(server, store);
@@ -481,6 +562,7 @@ async function createHarness(
     providerRegistry,
     providerEndpoint,
     runtime: config,
+    store,
     seatBindings,
     set providerStatus(status: number) {
       providerStatus = status;

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  collaborationModeSchema,
   negotiationActionSchema,
   negotiationActionKindSchema,
   negotiationThreadSchema,
@@ -223,6 +224,52 @@ export const crossReviewRecordSchema = z.object({
   reviewedAt: z.string().datetime()
 }).strict();
 
+export const seatClaimDraftSchema = z.object({
+  statement: shortText,
+  rationale: shortText,
+  confidence: z.number().min(0).max(1),
+  risk: shortText,
+  evidenceIds: z.array(z.string().trim().min(1).max(160)).max(3)
+}).strict();
+
+export const seatPrivateDraftSchema = z.object({
+  stance: shortText,
+  summary: shortText,
+  claims: z.array(seatClaimDraftSchema).min(2).max(5),
+  assumptions: z.array(shortText).min(1).max(4),
+  risks: z.array(shortText).min(1).max(4),
+  confidence: z.number().min(0).max(1)
+}).strict();
+
+export const seatPrivateNoteSchema = z.object({
+  noteId: id,
+  scopeId: id,
+  seatId: z.enum(["gpt", "claude", "grok"]),
+  kind: z.enum(["draft_position", "tool_result", "scratch"]),
+  body: shortText,
+  draft: seatPrivateDraftSchema.nullable(),
+  createdAt: z.string().datetime()
+}).strict();
+
+export const boardEvidenceSchema = z.object({
+  evidenceId: id,
+  scopeId: id,
+  seatId: z.enum(["gpt", "claude", "grok"]).nullable(),
+  sourceKind: z.enum(["wikipedia", "reddit", "scholar", "fixture", "tool"]),
+  title: shortText,
+  excerpt: z.string().trim().min(1).max(800),
+  url: z.string().trim().url().max(500).nullable(),
+  recordedAt: z.string().datetime()
+}).strict();
+
+export const dissentRecordSchema = z.object({
+  dissentId: id,
+  scopeId: id,
+  seatId: z.enum(["gpt", "claude", "grok"]).nullable(),
+  subjectId: id,
+  statement: shortText
+}).strict();
+
 export const collaborationEventPayloadSchemas = {
   "collaboration.scope.proposed": z.object({ scope: engineeringScopeContractSchema }).strict(),
   "collaboration.scope.approved": z.object({ scopeId: id, approvedBy: shortText, approvedAt: z.string().datetime() }).strict(),
@@ -322,7 +369,24 @@ export const collaborationEventPayloadSchemas = {
     retryable: z.boolean(),
     reason: shortText,
     failedAt: z.string().datetime()
-  }).strict()
+  }).strict(),
+  "collaboration.chamber.opened": z.object({
+    scopeId: id,
+    question: shortText,
+    modeId: collaborationModeSchema,
+    forgeAuthority: z.literal("none")
+  }).strict(),
+  "collaboration.chamber.closed": z.object({
+    scopeId: id,
+    confidenceBand: z.enum(["low", "medium", "high"]),
+    claimScore: z.number().min(0).max(1),
+    consensus: shortText,
+    evidence: shortText,
+    dissentIds: z.array(id).max(24)
+  }).strict(),
+  "collaboration.seat.private.recorded": z.object({ note: seatPrivateNoteSchema }).strict(),
+  "collaboration.evidence.recorded": z.object({ item: boardEvidenceSchema }).strict(),
+  "collaboration.dissent.recorded": z.object({ dissent: dissentRecordSchema }).strict()
 } satisfies Record<string, z.ZodTypeAny>;
 
 export const collaborationEventTypeSchema = z.enum(Object.keys(collaborationEventPayloadSchemas) as [keyof typeof collaborationEventPayloadSchemas, ...(keyof typeof collaborationEventPayloadSchemas)[]]);
@@ -337,5 +401,9 @@ export type ArtifactManifest = z.infer<typeof artifactManifestSchema>;
 export type ArtifactFinding = z.infer<typeof artifactFindingSchema>;
 export type CollaborationContribution = z.infer<typeof collaborationContributionSchema>;
 export type ChallengeRecord = z.infer<typeof challengeRecordSchema>;
+export type SeatPrivateNote = z.infer<typeof seatPrivateNoteSchema>;
+export type SeatPrivateDraft = z.infer<typeof seatPrivateDraftSchema>;
+export type BoardEvidence = z.infer<typeof boardEvidenceSchema>;
+export type DissentRecord = z.infer<typeof dissentRecordSchema>;
 export type ArtifactRevision = z.infer<typeof artifactRevisionSchema>;
 export type CrossReviewRecord = z.infer<typeof crossReviewRecordSchema>;

@@ -15,6 +15,7 @@ import { forgeBridgeFromEnv } from "./forge/bridge.js";
 import { ProviderRegistry } from "./providers/registry.js";
 import { SeatBindingStore } from "./providers/seatBindings.js";
 import { ImprovementRegistry } from "./intelligence/improvementRegistry.js";
+import { RunStoreBlackboardAdapter } from "./intelligence/collaborationBlackboard.js";
 
 async function main() {
   const config = readRuntimeConfig();
@@ -42,6 +43,7 @@ async function main() {
       forge = null;
     }
   }
+  const blackboard = new RunStoreBlackboardAdapter(store);
   const conversations = new ConversationService(
     conversationStore,
     council,
@@ -50,7 +52,7 @@ async function main() {
     { forge }
   );
   conversations.watchRuns(store);
-  const app = createApp({ council, store, config, evals, conversations, providerRegistry, seatBindings, improvements });
+  const app = createApp({ council, store, config, evals, conversations, providerRegistry, seatBindings, improvements, blackboard });
   const server = http.createServer(app);
 
   const presence = new RunPresence({

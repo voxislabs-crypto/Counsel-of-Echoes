@@ -28,6 +28,15 @@ import {
   moodDeltaForBand,
   type VoxisContextClient
 } from "../providers/voxisContext.js";
+import {
+  closeChamberWorkspace,
+  noteWorkspaceRead,
+  openChamberWorkspace,
+  publishBundleEvidence,
+  publishCritique,
+  recordPrivateDraft,
+  releasePrivateDrafts
+} from "../intelligence/chamberWorkspace.js";
 
 function prepareRunRequest(input: unknown): RunRequest {
   const request = runRequestSchema.parse(input);
@@ -184,6 +193,7 @@ export class CouncilService {
   ): Promise<void> {
     try {
       await this.store.setStatus(runId, "running");
+      if (request.workspace) await openChamberWorkspace(this.store, runId, request.question);
       await this.recordAdvisoryInput(runId, request);
       await this.store.appendEvent(runId, {
         runId,
@@ -291,6 +301,7 @@ export class CouncilService {
                 unknownEvidenceIdsStripped: sanitized.stripped
               }
             });
+            if (request.workspace) await recordPrivateDraft(this.store, runId, proposal);
 
             return proposal;
           }
@@ -299,8 +310,10 @@ export class CouncilService {
         { sequential: mode === "ollama" }
       );
 
+      if (request.workspace) await releasePrivateDrafts(this.store, runId);
       throwIfAborted(signal);
       const evidence = await this.gatherEvidence(runId, request, mode, proposals, signal);
+      if (request.workspace) await publishBundleEvidence(this.store, runId, evidence);
       throwIfAborted(signal);
 
       const firstPass = await this.collectCritiques(runId, providers, proposals, request, evidence, 1, "", signal);
@@ -397,6 +410,7 @@ export class CouncilService {
           synthesis
         }
       });
+      if (request.workspace) await closeChamberWorkspace(this.store, runId, synthesis);
 
       if (mode === "ollama" && this.config.voxisContext && !request.disableVoxisIntegration) {
         void this.voxis.writeRound({
@@ -524,6 +538,9 @@ export class CouncilService {
         run: async () => {
           throwIfAborted(signal);
           const target = proposals[(index + 1) % proposals.length];
+          const workspaceDigest = request.workspace
+            ? await noteWorkspaceRead(this.store, runId, provider.agentId)
+            : "";
           await this.store.appendEvent(runId, {
             runId,
             type: "critique.started",
@@ -539,7 +556,7 @@ export class CouncilService {
           try {
             drafted = await provider.critique({
               question: request.question,
-              context: [contextForSeat(request, provider.agentId), priorNote].filter(Boolean).join("\n\n").slice(0, 12000),
+              context: [contextForSeat(request, provider.agentId), priorNote, workspaceDigest].filter(Boolean).join("\n\n").slice(0, 12000),
               target,
               peers: proposals.filter((proposal) => proposal.agentId !== provider.agentId),
               evidence,
@@ -580,6 +597,7 @@ export class CouncilService {
               unknownEvidenceIdsStripped: sanitizedFindings.stripped
             }
           });
+          if (request.workspace) await publishCritique(this.store, runId, critique);
 
           return critique;
         }

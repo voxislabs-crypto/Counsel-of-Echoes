@@ -10,7 +10,8 @@ export const collaborationModeSchema = z.enum([
   "engineering_council",
   "conversational_round_table",
   "voxis_reflection",
-  "research_deliberation"
+  "research_deliberation",
+  "council_chamber"
 ]);
 
 export const collaborationSubjectKindSchema = z.enum([
@@ -257,6 +258,7 @@ export const collaborationBoardSnapshotSchema = z.object({
 
 export type NegotiationThread = z.infer<typeof negotiationThreadSchema>;
 export type NegotiationActionProposal = z.infer<typeof negotiationActionProposalSchema>;
+export type NegotiationActionKind = z.infer<typeof negotiationActionKindSchema>;
 export type NegotiationAction = z.infer<typeof negotiationActionSchema>;
 export type SeatWorkItem = z.infer<typeof seatWorkItemSchema>;
 export type SeatWorkLease = z.infer<typeof seatWorkLeaseSchema>;
