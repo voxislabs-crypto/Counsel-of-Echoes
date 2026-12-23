@@ -11,14 +11,17 @@ const state = {
   seats: [],
   seenEvents: new Set(),
   events: [],
-  replaying: false
+  replaying: false,
+  workspaceRefreshTimer: null
 };
 
 const chamberView = document.querySelector("#chamber-view");
 const conversationView = document.querySelector("#conversation-view");
+const workspaceView = document.querySelector("#workspace-view");
 const settingsView = document.querySelector("#settings-view");
 const showChamber = document.querySelector("#show-chamber");
 const showConversation = document.querySelector("#show-conversation");
+const showWorkspace = document.querySelector("#show-workspace");
 const showSettings = document.querySelector("#show-settings");
 const providerSettingsButton = document.querySelector("#show-provider-settings");
 const seatSettingsButton = document.querySelector("#show-seat-settings");
@@ -54,6 +57,8 @@ const loadEvals = document.querySelector("#load-evals");
 const evalCases = document.querySelector("#eval-cases");
 const contextField = document.querySelector("#context");
 const contextPlaceholder = contextField.getAttribute("placeholder");
+const workspaceSeat = document.querySelector("#workspace-seat");
+const workspaceStatus = document.querySelector("#workspace-status");
 
 initialize().catch((error) => {
   console.error(error);
@@ -79,6 +84,12 @@ async function initialize() {
 
 showChamber?.addEventListener("click", () => showView("chamber"));
 showConversation?.addEventListener("click", () => showView("conversation"));
+showWorkspace?.addEventListener("click", () => {
+  showView("workspace");
+  void refreshWorkspace();
+});
+workspaceSeat?.addEventListener("change", () => void refreshWorkspace());
+document.querySelector("#refresh-workspace")?.addEventListener("click", () => void refreshWorkspace());
 showSettings?.addEventListener("click", () => {
   showView("settings");
   void loadSettings();
@@ -89,13 +100,17 @@ seatSettingsButton?.addEventListener("click", () => showSettingsPage("seats"));
 function showView(name) {
   const conversation = name === "conversation";
   const settings = name === "settings";
-  chamberView?.classList.toggle("hidden", conversation);
-  if (chamberView) chamberView.hidden = conversation || settings;
+  const workspace = name === "workspace";
+  chamberView?.classList.toggle("hidden", conversation || workspace);
+  if (chamberView) chamberView.hidden = conversation || settings || workspace;
+  workspaceView?.classList.toggle("hidden", !workspace);
+  if (workspaceView) workspaceView.hidden = !workspace;
   conversationView?.classList.toggle("hidden", !conversation);
   if (conversationView) conversationView.hidden = !conversation || settings;
   settingsView?.classList.toggle("hidden", !settings);
   if (settingsView) settingsView.hidden = !settings;
-  showChamber?.classList.toggle("active", !conversation && !settings);
+  showChamber?.classList.toggle("active", !conversation && !settings && !workspace);
+  showWorkspace?.classList.toggle("active", workspace);
   showConversation?.classList.toggle("active", conversation);
   showSettings?.classList.toggle("active", settings);
 }
@@ -106,6 +121,141 @@ function showSettingsPage(page) {
   seatSettings?.classList.toggle("hidden", !seats);
   providerSettingsButton?.classList.toggle("active", !seats);
   seatSettingsButton?.classList.toggle("active", seats);
+}
+
+async function refreshWorkspace() {
+  if (!state.runId) {
+    workspaceStatus.textContent = "No run selected. Start a run with Blackboard mirroring enabled, or open a run from the Chamber.";
+    return;
+  }
+  workspaceStatus.textContent = "Reading durable workspace projection...";
+  const seatId = workspaceSeat?.value ?? "gpt";
+  try {
+    const [sharedResponse, seatResponse] = await Promise.all([
+      fetch(`/api/runs/${state.runId}/workspace`),
+      fetch(`/api/runs/${state.runId}/workspace/${seatId}`)
+    ]);
+    const sharedBody = await sharedResponse.json().catch(() => ({}));
+    const seatBody = await seatResponse.json().catch(() => ({}));
+    if (!sharedResponse.ok || !seatResponse.ok) {
+      throw new Error(sharedBody.message ?? seatBody.message ?? "This run has no Blackboard workspace. Enable workspace mirroring on the next run.");
+    }
+    renderWorkspace(sharedBody.workspace, seatBody);
+    workspaceStatus.textContent = "Synced from the RunStore event ledger.";
+  } catch (error) {
+    workspaceStatus.textContent = error instanceof Error ? error.message : "Workspace could not be loaded.";
+    clearWorkspace();
+  }
+}
+
+function clearWorkspace() {
+  for (const id of ["workspace-metrics", "workspace-contributions", "workspace-evidence", "workspace-challenges", "workspace-dissent", "workspace-private", "workspace-history"]) {
+    document.getElementById(id)?.replaceChildren();
+  }
+}
+
+function renderWorkspace(board, seatView) {
+  const seatId = seatView.seatId ?? workspaceSeat.value;
+  document.querySelector("#workspace-title").textContent = board.scopeId ? `Scope ${board.scopeId}` : `Run ${board.runId.slice(0, 8)}`;
+  document.querySelector("#workspace-cursor").textContent = `Run ${board.runId.slice(0, 8)} · event ${board.cursor.seq} · ${board.source}`;
+  document.querySelector("#private-title").textContent = `${seatId.toUpperCase()} private notes`;
+  const metrics = [
+    ["Contributions", board.contributions.length],
+    ["Findings", board.findings.length],
+    ["Evidence", board.evidence.length],
+    ["Challenges", board.challenges.length],
+    ["Dissent", board.dissent.length],
+    ["Work queued", board.queuedWorkItems.length]
+  ];
+  const metricsRoot = document.querySelector("#workspace-metrics");
+  metricsRoot.replaceChildren(...metrics.map(([label, value]) => {
+    const card = document.createElement("article");
+    card.className = "metric-card";
+    const number = document.createElement("strong");
+    number.textContent = String(value);
+    const caption = document.createElement("span");
+    caption.textContent = label;
+    card.append(number, caption);
+    return card;
+  }));
+  setWorkspaceCount("contribution-count", board.contributions.length);
+  setWorkspaceCount("evidence-count", board.evidence.length);
+  setWorkspaceCount("challenge-count", board.challenges.length + board.negotiationThreads.length);
+  setWorkspaceCount("dissent-count", board.dissent.length);
+  setWorkspaceCount("history-count", board.history.length);
+  renderWorkspaceItems("workspace-contributions", board.contributions, (item) => ({
+    title: `${item.seatId.toUpperCase()} · ${item.stage}`,
+    body: item.position,
+    detail: item.rationale
+  }));
+  renderWorkspaceItems("workspace-evidence", board.evidence, (item) => ({
+    title: item.title,
+    body: item.excerpt,
+    detail: item.sourceKind,
+    url: item.url
+  }));
+  renderWorkspaceItems("workspace-challenges", [
+    ...board.challenges.map((item) => ({ title: `${item.challengerSeatId.toUpperCase()} · ${item.severity}`, body: item.objection, detail: item.disposition })),
+    ...board.negotiationThreads.map((item) => ({ title: `Negotiation · v${item.version}`, body: item.subject, detail: item.status }))
+  ], (item) => item);
+  renderWorkspaceItems("workspace-dissent", board.dissent, (item) => ({
+    title: item.seatId ? item.seatId.toUpperCase() : "Unattributed dissent",
+    body: item.statement,
+    detail: item.subjectId
+  }));
+  renderWorkspaceItems("workspace-private", seatView.privateNotes ?? [], (item) => ({
+    title: item.kind ?? "Private working note",
+    body: item.body ?? "No note body recorded.",
+    detail: item.createdAt ?? "Visible only to selected seat"
+  }));
+  renderWorkspaceItems("workspace-history", board.history.slice().reverse(), (item) => ({
+    title: `#${item.seq} · ${item.type}`,
+    body: item.private ? "Private event — contents withheld from shared activity view." : (item.agentId ? `Seat: ${item.agentId}` : "Council event"),
+    detail: item.private ? "PRIVATE" : "PUBLISHED / SHARED",
+    private: item.private
+  }));
+}
+
+function setWorkspaceCount(id, value) {
+  const node = document.getElementById(id);
+  if (node) node.textContent = String(value);
+}
+
+function renderWorkspaceItems(rootId, items, mapItem) {
+  const root = document.getElementById(rootId);
+  if (!root) return;
+  root.replaceChildren();
+  if (!items?.length) {
+    const empty = document.createElement("p");
+    empty.className = "workspace-empty";
+    empty.textContent = "Nothing published here yet.";
+    root.append(empty);
+    return;
+  }
+  for (const raw of items) {
+    const item = mapItem(raw);
+    const card = document.createElement("article");
+    card.className = `workspace-item${item.private ? " private-item" : ""}`;
+    const heading = document.createElement("strong");
+    heading.textContent = item.title ?? "Workspace entry";
+    const body = document.createElement("p");
+    body.textContent = item.body ?? "";
+    card.append(heading, body);
+    if (item.detail) {
+      const detail = document.createElement("small");
+      detail.textContent = item.detail;
+      card.append(detail);
+    }
+    if (item.url && /^https?:\/\//i.test(item.url)) {
+      const link = document.createElement("a");
+      link.href = item.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = "Open source";
+      card.append(link);
+    }
+    root.append(card);
+  }
 }
 
 modeSelect.addEventListener("change", () => {
@@ -146,6 +296,7 @@ runForm.addEventListener("submit", async (event) => {
   const lens = lensCode.checked ? "code" : "general";
   const research = Boolean(researchOn?.checked);
   const critiqueRounds = secondCritique?.checked ? 2 : 1;
+  const workspace = Boolean(document.querySelector("#workspace-on")?.checked);
   const advisoryText = String(document.querySelector("#advisory-text")?.value ?? "").trim();
   const advisory = advisoryText ? {
     items: [{
@@ -180,7 +331,7 @@ runForm.addEventListener("submit", async (event) => {
       "Content-Type": "application/json",
       "X-COE-CSRF": "1"
     },
-    body: JSON.stringify({ question, context, ...(mode ? { mode } : {}), lens, research, critiqueRounds, ...(advisory ? { advisory } : {}) })
+    body: JSON.stringify({ question, context, ...(mode ? { mode } : {}), lens, research, critiqueRounds, ...(workspace ? { workspace: true } : {}), ...(advisory ? { advisory } : {}) })
   });
 
   const body = await response.json();
@@ -278,6 +429,7 @@ async function openRun(runId) {
   const run = await response.json();
   resetRunState();
   state.runId = run.runId;
+  void refreshWorkspace();
   const events = run.events ?? [];
   for (const event of events) handleEvent(event, { replay: true });
   state.events = events;
@@ -296,6 +448,10 @@ function handleEvent(event, options = {}) {
   if (event.eventId && state.seenEvents.has(event.eventId)) return;
   if (event.eventId) state.seenEvents.add(event.eventId);
   if (!options.replay) state.events.push(event);
+  if (event.type.startsWith("collaboration.") && !workspaceView.hidden) {
+    clearTimeout(state.workspaceRefreshTimer);
+    state.workspaceRefreshTimer = setTimeout(() => void refreshWorkspace(), 180);
+  }
 
   switch (event.type) {
     case "route.selected":
@@ -345,6 +501,7 @@ function handleEvent(event, options = {}) {
     case "run.completed":
       setCouncilBusy(false);
       addEventCard("Run completed", `Confidence band: ${event.payload.confidenceBand}.`);
+      if (document.querySelector("#workspace-on")?.checked) void refreshWorkspace();
       break;
     case "run.failed":
       setCouncilBusy(false);

@@ -31,6 +31,7 @@
 
       <nav class="view-nav" aria-label="Council surfaces">
         <button type="button" id="show-chamber" class="nav-button active">Chamber</button>
+        <button type="button" id="show-workspace" class="nav-button">Blackboard</button>
         <button type="button" id="show-conversation" class="nav-button">Conversation</button>
         <button type="button" id="show-settings" class="nav-button">Settings</button>
       </nav>
@@ -63,6 +64,10 @@
             <label class="check-row">
               <input id="second-critique" name="critiqueRounds" type="checkbox">
               Allow a second critique only when all three sources come back.
+            </label>
+            <label class="check-row workspace-optin">
+              <input id="workspace-on" name="workspace" type="checkbox">
+              Mirror this run to the Blackboard workspace (private seat notes + shared Council board).
             </label>
             <div class="form-row">
               <label>
@@ -132,6 +137,39 @@
             <button type="button" id="load-evals" class="ghost-button">Load latest suite</button>
             <div id="eval-cases"></div>
           </details>
+        </section>
+      </main>
+
+      <main id="workspace-view" class="workspace-shell hidden" hidden>
+        <aside class="panel workspace-rail">
+          <p class="eyebrow">Blackboard</p>
+          <h2>Shared intelligence</h2>
+          <p class="status-line">A live projection of published work, evidence, challenges, dissent, and negotiation. Private notes remain seat-scoped.</p>
+          <label>Seat workspace
+            <select id="workspace-seat">
+              <option value="gpt">GPT · Strategist</option>
+              <option value="claude">Claude · Analyst</option>
+              <option value="grok">Grok · Chaos Gremlin</option>
+            </select>
+          </label>
+          <button type="button" id="refresh-workspace" class="ghost-button">Refresh board</button>
+          <p id="workspace-status" class="status-line" role="status">Select a run from the Chamber to inspect its workspace.</p>
+          <div class="workspace-legend"><span class="legend-dot shared"></span> Shared / published <span class="legend-dot private"></span> Private to selected seat</div>
+        </aside>
+        <section class="workspace-main">
+          <div class="workspace-topline">
+            <div><p class="eyebrow">Council workspace</p><h2 id="workspace-title">Awaiting a workspace</h2></div>
+            <div id="workspace-cursor" class="workspace-cursor">No run selected</div>
+          </div>
+          <div id="workspace-metrics" class="workspace-metrics"></div>
+          <div class="workspace-columns">
+            <section class="panel workspace-section workspace-contributions"><div class="section-heading"><h3>Published contributions</h3><span id="contribution-count" class="pill">0</span></div><div id="workspace-contributions" class="workspace-list"></div></section>
+            <section class="panel workspace-section"><div class="section-heading"><h3>Evidence</h3><span id="evidence-count" class="pill">0</span></div><div id="workspace-evidence" class="workspace-list"></div></section>
+            <section class="panel workspace-section"><div class="section-heading"><h3>Challenges &amp; negotiation</h3><span id="challenge-count" class="pill">0</span></div><div id="workspace-challenges" class="workspace-list"></div></section>
+            <section class="panel workspace-section"><div class="section-heading"><h3>Dissent preserved</h3><span id="dissent-count" class="pill">0</span></div><div id="workspace-dissent" class="workspace-list"></div></section>
+            <section class="panel workspace-section workspace-private"><div class="section-heading"><h3 id="private-title">Private seat notes</h3><span class="pill">Private</span></div><div id="workspace-private" class="workspace-list"></div></section>
+            <section class="panel workspace-section"><div class="section-heading"><h3>Activity ledger</h3><span id="history-count" class="pill">0</span></div><div id="workspace-history" class="workspace-list workspace-history"></div></section>
+          </div>
         </section>
       </main>
 
