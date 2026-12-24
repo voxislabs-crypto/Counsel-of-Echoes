@@ -179,6 +179,33 @@ As of this handoff:
 
 **Next engineering action:** move `EngineeringCollaborationService` onto the same in-process queue and `issue-negotiation` protocol. Leave Forge privileges, brokers, and the live planning route unchanged. A chamber UI for the workspace comes after that path is on the board.
 
+## Future direction — federated, independently governed Councils (2026-12-23)
+
+**Status:** Strategic future direction only. Not part of the current implementation commitment, and not a reason to activate network access, brokers, or cross-organization data exchange now.
+
+The longer-term vision is a federation of independently governed Councils that can collaborate on authorized work while retaining their own organizational identity, policies, trust boundaries, data custody, and operational control. Federation must not turn separate Councils into one unrestricted shared agent pool or silently transfer authority from one organization to another.
+
+### Architectural principles to preserve
+
+- **Independent governance:** each Council remains an independently administered decision-making unit, with its own identity, owner, policy set, capability grants, provider configuration, and audit history.
+- **Policy-selectable collaboration:** participating organizations can select and negotiate the security, disclosure, retention, evidence, and approval policies applicable to a collaboration. A remote Council's policy is not overwritten by the requesting Council.
+- **Explicit exchange contracts:** Councils exchange only explicitly authorized findings, evidence references, artifacts, decisions, or scoped work requests. Do not assume shared access to source repositories, private context, credentials, internal memory, or complete event histories.
+- **Provenance and accountability:** every exchanged item records its originating Council, authoring seat or service, source/version identity, authorization basis, transformations, and receiving-side handling. Preserve dissent and decision history across the boundary.
+- **Identity, role, policy, capability, and orchestration remain distinct:** a seat's stable identity does not determine its temporary role; a role does not grant permissions; a capability request does not authorize its use; orchestration coordinates only actions permitted by the applicable policy and explicit grants.
+- **Dynamic Council specializations:** the same collaboration fabric should eventually support Councils configured for research, development, human standards, negotiation, materials research, or other domains through interchangeable adapters and role profiles. These are operating configurations, not separate hard-coded architectures.
+- **Human-governed trust establishment:** federation requires explicit enrollment, identity verification, trust configuration, scoped delegation, revocation, and auditable approval. No Council may unilaterally enroll another Council or expand its own authority.
+- **Fail-closed boundaries:** unavailable policy decisions, expired grants, ambiguous ownership, invalid provenance, or untrusted remote input must not result in broader access or execution authority.
+
+### Possible topology — exploratory
+
+A parent Council may eventually delegate a bounded question or work package to another Council, then receive a signed/attributed result under an agreed exchange contract. Recursive or nested Council topologies are an open research option: for example, a Council could be represented as one participant in a higher-level Council. The possible 3 → 9 → 27 expansion is illustrative only; it is not a committed topology, required scale, or current implementation target. Any such design must define recursion limits, budgets, termination, provenance, policy inheritance/non-inheritance, and human oversight before activation.
+
+### Staging and prerequisites
+
+Do not implement federation in the current GUI milestone. First stabilize the local three-seat Council, conversation/orchestration boundary, RunStore/Blackboard provenance and replay, role/capability authorization, Forge execution controls, and operational observability. Then design a federation protocol and threat model, including identity and trust establishment, policy negotiation, artifact exchange, revocation, audit, failure handling, and cross-boundary human approvals. Prototype with isolated test Councils and synthetic data before any real organizational connection.
+
+The immediate architectural requirement is therefore **federation-ready boundaries, not federation runtime**: keep adapters, identities, roles, policies, capabilities, event provenance, and orchestration separable so future federation does not require rewriting the local collaboration model.
+
 ## Baseline synchronization completed (2026-12-19)
 
 The baseline synchronization is complete. Commit `f18263d` (`feat: add adaptive orchestration foundations and roadmap`) is pushed to `origin/provider-apis-hardening-followup`; local and remote HEAD are aligned (0 ahead / 0 behind). Verification on this tree: TypeScript build passed; all 421 tests passed; W4 deterministic evaluation passed 8/8; W3 intelligence evaluation passed 10/10. These deterministic results establish contract/routing/stage invariants, not full-model collaborative quality.

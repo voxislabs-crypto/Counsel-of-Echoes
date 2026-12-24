@@ -68,6 +68,7 @@ export class ConversationStore {
       messages: [],
       deliberations: [],
       engineering: [],
+      orchestrations: [],
       events: [{
         eventId: this.createId(),
         seq: 0,
@@ -95,6 +96,7 @@ export class ConversationStore {
         updatedAt: record.updatedAt,
         messageCount: record.messages.length,
         running: record.deliberations.filter((item) => item.status === "running").length
+          + record.orchestrations.filter((item) => item.status === "running").length
       }))
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   }

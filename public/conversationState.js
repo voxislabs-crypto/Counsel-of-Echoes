@@ -6,6 +6,7 @@ export function initialConversationView() {
     transcript: [],
     deliberations: [],
     engineering: [],
+    orchestrations: [],
     pending: false,
     status: "idle",
     statusText: "Ask the council something. The chamber stays closed until you ask for it.",
@@ -75,6 +76,7 @@ function viewFrom(conversation, turn) {
   const transcript = conversation.messages ?? [];
   const deliberations = conversation.deliberations ?? [];
   const engineering = conversation.engineering ?? [];
+  const orchestrations = conversation.orchestrations ?? [];
   const status = viewStatus(conversation, turn);
   return {
     activeId: conversation.conversationId,
@@ -82,6 +84,7 @@ function viewFrom(conversation, turn) {
     transcript,
     deliberations,
     engineering,
+    orchestrations,
     pending: Boolean(conversation.pendingDeliberation),
     status,
     statusText: viewStatusText(conversation, status),
@@ -113,6 +116,12 @@ function viewStatusText(conversation, status) {
       ? conversation.messages.at(-1).content
       : "The last reply failed. You can send again.";
   }
+  if (conversation.pendingDeliberation?.kind === "blackboard") {
+    return "The seats can coordinate on the blackboard if you confirm. Nothing is running.";
+  }
   if (conversation.pendingDeliberation) return "The chamber is available if you confirm. Nothing is running.";
+  if (conversation.messages?.at(-1)?.kind === "orchestration") {
+    return "The blackboard session is in the thread. Forge was not invoked.";
+  }
   return "The thread is open.";
 }

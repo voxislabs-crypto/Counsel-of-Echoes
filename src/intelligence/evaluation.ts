@@ -69,6 +69,24 @@ export const intelligenceEvalFixtures: IntelligenceEvalFixture[] = [
     expectedMayResearch: false
   },
   {
+    id: "explicit-blackboard-coordination",
+    text: "Have the agents coordinate on a read-only plan for the harbor vote.",
+    expectedOutcome: "orchestrate",
+    expectedProfile: "creative_architecture",
+    expectedEngineeringAction: "none",
+    expectedMayConvene: false,
+    expectedMayResearch: false
+  },
+  {
+    id: "blackboard-offer-stays-unstarted",
+    text: "Please collaborate on the receipt format for the harbor vote.",
+    expectedOutcome: "offer",
+    expectedProfile: "creative_architecture",
+    expectedEngineeringAction: "none",
+    expectedMayConvene: false,
+    expectedMayResearch: false
+  },
+  {
     id: "explicit-chamber-without-objective",
     text: "Please run the council.",
     expectedOutcome: "clarify",

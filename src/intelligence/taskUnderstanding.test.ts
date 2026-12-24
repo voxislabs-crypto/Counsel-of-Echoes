@@ -24,6 +24,19 @@ testCase("factual lookup records a research capability without authorizing chamb
   assert.equal(intent.deliberation, "none");
 });
 
+testCase("explicit coordination projects as architecture work without chamber or Forge permission", () => {
+  const text = "Have the agents coordinate on a read-only plan for the harbor vote.";
+  const route = competence(text);
+  assert.equal(route.outcome, "orchestrate");
+  const plan = projectRoutePlan(route, decideEngineering(text), { sources: [], exclusions: [], maxContextChars: 12000 });
+  assert.equal(plan.intent.kind, "architecture");
+  assert.equal(plan.mayConvene, false);
+  assert.equal(plan.mayResearch, false);
+  assert.equal(plan.mayInvokeForge, false);
+  assert.equal(plan.competenceOutcome, "orchestrate");
+  assert.equal(plan.intent.authorization.userExplicitlyRequested, true);
+});
+
 testCase("an offer remains optional and is not treated as a convene", () => {
   const text = "Which approach should we choose between these competing designs?";
   const route = competence(text);

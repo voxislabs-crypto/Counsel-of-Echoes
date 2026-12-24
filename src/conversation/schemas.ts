@@ -23,6 +23,7 @@ export const messageKindSchema = z.enum([
   "deliberation",
   "interpretation",
   "engineering",
+  "orchestration",
   "error"
 ]);
 
@@ -40,7 +41,7 @@ export const conversationMessageSchema = z.object({
     question: z.string().min(1).max(4000)
   }).optional(),
   route: z.object({
-    action: z.enum(["converse", "offer", "deliberate", "needs_question", "research", "engineering"]),
+    action: z.enum(["converse", "offer", "deliberate", "needs_question", "research", "engineering", "orchestrate"]),
     reason: z.string().min(1).max(300)
   }).optional(),
   engineering: z.object({
@@ -95,7 +96,11 @@ export const conversationEventTypeSchema = z.enum([
   "context.folded",
   "context.trimmed",
   "research.gathered",
-  "research.unavailable"
+  "research.unavailable",
+  "blackboard.offered",
+  "blackboard.started",
+  "blackboard.completed",
+  "blackboard.failed"
 ]);
 
 export const conversationEventSchema = z.object({
@@ -110,7 +115,19 @@ export const pendingDeliberationSchema = z.object({
   question: z.string().min(10).max(4000),
   reason: z.string().min(1).max(300),
   offeredAt: z.string().min(1),
-  research: z.boolean().optional()
+  research: z.boolean().optional(),
+  /** Absent on older records. Those confirmations still convene the chamber. */
+  kind: z.enum(["chamber", "blackboard"]).default("chamber")
+});
+
+export const orchestrationRefSchema = z.object({
+  runId: z.string().min(1),
+  objective: z.string().min(1).max(4000),
+  status: z.enum(["running", "completed", "failed"]),
+  startedAt: z.string().min(1),
+  completedAt: z.string().min(1).optional(),
+  error: z.string().max(500).optional(),
+  summary: z.string().max(4000).optional()
 });
 
 export const conversationRecordSchema = z.object({
@@ -136,6 +153,7 @@ export const conversationRecordSchema = z.object({
   }),
   deliberations: z.array(deliberationRefSchema),
   engineering: z.array(engineeringRefSchema).default([]),
+  orchestrations: z.array(orchestrationRefSchema).default([]),
   events: z.array(conversationEventSchema)
 });
 
@@ -157,3 +175,4 @@ export type ConversationRecord = z.infer<typeof conversationRecordSchema>;
 export type ConversationSummary = z.infer<typeof conversationSummarySchema>;
 export type PendingDeliberation = z.infer<typeof pendingDeliberationSchema>;
 export type EngineeringRef = z.infer<typeof engineeringRefSchema>;
+export type OrchestrationRef = z.infer<typeof orchestrationRefSchema>;

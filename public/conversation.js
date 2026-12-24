@@ -100,7 +100,9 @@ export function mountConversation({ openRun, providerMode }) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "ghost-button";
-        button.textContent = message.deliberation.status === "running" ? "Chamber running" : "Open in chamber";
+        button.textContent = message.kind === "orchestration"
+          ? "Open blackboard run"
+          : message.deliberation.status === "running" ? "Chamber running" : "Open in chamber";
         button.addEventListener("click", () => openRun(message.deliberation.runId));
         card.appendChild(button);
       }
@@ -193,7 +195,8 @@ export function mountConversation({ openRun, providerMode }) {
 
   function syncPoll() {
     const running = view.deliberations.some((item) => item.status === "running")
-      || (view.engineering ?? []).some((item) => item.status === "running");
+      || (view.engineering ?? []).some((item) => item.status === "running")
+      || (view.orchestrations ?? []).some((item) => item.status === "running");
     if (running && !poll) {
       poll = setInterval(() => {
         if (view.status === "sending" || !view.activeId) return;
@@ -209,6 +212,7 @@ export function mountConversation({ openRun, providerMode }) {
 
 function speakerFor(kind) {
   if (kind === "engineering") return "Forge";
+  if (kind === "orchestration") return "Blackboard";
   if (kind === "deliberation" || kind === "interpretation") return "Chamber";
   if (kind === "error") return "Council";
   if (kind === "offer") return "Council";

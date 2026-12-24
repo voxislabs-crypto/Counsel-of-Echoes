@@ -158,7 +158,7 @@ function renderWorkspace(board, seatView) {
   const seatId = seatView.seatId ?? workspaceSeat.value;
   document.querySelector("#workspace-title").textContent = board.scopeId ? `Scope ${board.scopeId}` : `Run ${board.runId.slice(0, 8)}`;
   document.querySelector("#workspace-cursor").textContent = `Run ${board.runId.slice(0, 8)} · event ${board.cursor.seq} · ${board.source}`;
-  document.querySelector("#private-title").textContent = `${seatId.toUpperCase()} private notes`;
+  document.querySelector("#private-title").textContent = `${seatDisplayName(seatId)} private notes`;
   const metrics = [
     ["Contributions", board.contributions.length],
     ["Findings", board.findings.length],
@@ -184,7 +184,7 @@ function renderWorkspace(board, seatView) {
   setWorkspaceCount("dissent-count", board.dissent.length);
   setWorkspaceCount("history-count", board.history.length);
   renderWorkspaceItems("workspace-contributions", board.contributions, (item) => ({
-    title: `${item.seatId.toUpperCase()} · ${item.stage}`,
+    title: `${seatDisplayName(item.seatId)} · ${item.stage}`,
     body: item.position,
     detail: item.rationale
   }));
@@ -195,11 +195,11 @@ function renderWorkspace(board, seatView) {
     url: item.url
   }));
   renderWorkspaceItems("workspace-challenges", [
-    ...board.challenges.map((item) => ({ title: `${item.challengerSeatId.toUpperCase()} · ${item.severity}`, body: item.objection, detail: item.disposition })),
+    ...board.challenges.map((item) => ({ title: `${seatDisplayName(item.challengerSeatId)} · ${item.severity}`, body: item.objection, detail: item.disposition })),
     ...board.negotiationThreads.map((item) => ({ title: `Negotiation · v${item.version}`, body: item.subject, detail: item.status }))
   ], (item) => item);
   renderWorkspaceItems("workspace-dissent", board.dissent, (item) => ({
-    title: item.seatId ? item.seatId.toUpperCase() : "Unattributed dissent",
+    title: item.seatId ? seatDisplayName(item.seatId) : "Unattributed dissent",
     body: item.statement,
     detail: item.subjectId
   }));
@@ -455,36 +455,36 @@ function handleEvent(event, options = {}) {
 
   switch (event.type) {
     case "route.selected":
-      addEventCard("Route selected", `${event.payload.providers.map((provider) => `${provider.agentId}:${provider.mode}`).join(" | ")}`);
+      addEventCard("Route selected", `${event.payload.providers.map((provider) => `${seatDisplayName(provider.agentId)}:${provider.mode}`).join(" | ")}`);
       break;
     case "proposal.started":
       applySeatEvent(event.agentId, event);
       setExchange(event.agentId, null);
-      addEventCard(`${event.agentId} started`, `Preparing a proposal with ${event.payload.modelName}.`);
+      addEventCard(`${seatDisplayName(event.agentId)} started`, `Preparing a proposal with ${event.payload.modelName}.`);
       break;
     case "proposal.delta":
       appendAgentCopy(event.agentId, event.payload.delta);
       break;
     case "proposal.completed":
       applySeatEvent(event.agentId, event);
-      addEventCard(`${event.agentId} proposed`, event.payload.proposal.summary);
+      addEventCard(`${seatDisplayName(event.agentId)} proposed`, event.payload.proposal.summary);
       break;
     case "proposal.failed":
       applySeatEvent(event.agentId, event);
-      addEventCard(`${event.agentId} failed`, event.payload?.message || FAILED_COPY);
+      addEventCard(`${seatDisplayName(event.agentId)} failed`, event.payload?.message || FAILED_COPY);
       break;
     case "critique.started":
       setExchange(event.agentId, event.payload.targetAgentId);
-      addEventCard(`${event.agentId} critiques`, `Pressure-testing ${event.payload.targetAgentId}.`);
+      addEventCard(`${seatDisplayName(event.agentId)} critiques`, `Pressure-testing ${seatDisplayName(event.payload.targetAgentId)}.`);
       break;
     case "critique.completed":
       clearExchange();
-      addEventCard(`${event.agentId} critique`, event.payload.critique.concerns[0]);
+      addEventCard(`${seatDisplayName(event.agentId)} critique`, event.payload.critique.concerns[0]);
       break;
     case "critique.failed":
       clearExchange();
       applySeatEvent(event.agentId, event);
-      addEventCard(`${event.agentId} critique failed`, event.payload?.message || "Critique failed.");
+      addEventCard(`${seatDisplayName(event.agentId)} critique failed`, event.payload?.message || "Critique failed.");
       break;
     case "critique.round":
       addEventCard("Critique round", event.payload.reason || "The critique round was recorded.");
@@ -519,7 +519,7 @@ function renderVerdict(synthesis) {
   const decisionRationale = synthesis.decisionRationale;
   const viewpointsCopy = deliberation
     ? deliberation.viewpoints
-      .map((viewpoint) => `${viewpoint.agentId.toUpperCase()}: ${viewpoint.primaryClaim}`)
+      .map((viewpoint) => `${seatDisplayName(viewpoint.agentId)}: ${viewpoint.primaryClaim}`)
       .join(" ")
     : "";
   const voteCopy = deliberation
@@ -1040,8 +1040,12 @@ function addOption(select, value, text) {
   select.append(option);
 }
 
+function seatDisplayName(seatId) {
+  return ({ gpt: "Architect", claude: "Contrarian", grok: "Catalyst" })[seatId] ?? seatId;
+}
+
 function agentLabel(seatId) {
-  return ({ gpt: "The Strategist · GPT", claude: "The Analyst · Claude", grok: "The Chaos Gremlin · Ara" })[seatId] ?? seatId;
+  return seatDisplayName(seatId);
 }
 
 function providerStatusText(provider) {

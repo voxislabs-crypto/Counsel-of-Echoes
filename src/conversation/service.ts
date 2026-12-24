@@ -21,6 +21,12 @@ import {
   type DeliberationRunView,
   type DeliberationSignal
 } from "./deliberation.js";
+import {
+  blackboardNeedsObjectiveCopy,
+  blackboardObjective,
+  blackboardOfferSuffix,
+  blackboardSummary
+} from "./orchestration.js";
 import { extractRecommendation } from "./recommendation.js";
 import {
   readRouterMode,
@@ -34,6 +40,7 @@ import type { ContextPlan, ContextSource } from "../intelligence/contracts.js";
 import { buildContextPacket, renderContextPacket, type ContextMaterial } from "../intelligence/contextOrchestrator.js";
 import { buildEngineeringHandoff, type EngineeringHandoffPacket } from "../intelligence/engineeringHandoff.js";
 import { priorArtifactMaterialsForConversation } from "../intelligence/contextAdapters.js";
+import type { PlanningResult } from "../intelligence/planningOrchestrator.js";
 import type { EvidenceBundle } from "../research/schemas.js";
 import { buildSourceQuery } from "../research/searchText.js";
 import { gather, renderEvidenceData } from "../research/service.js";
@@ -52,6 +59,8 @@ export const CONVERSATION_SYSTEM = [
   "Discuss ideas, critique systems, explain tradeoffs, and answer follow-up questions.",
   "Use the recent messages as the current thread. A folded summary, when present, is background.",
   "Do not claim the multi-seat chamber has deliberated unless a chamber verdict is included in the thread.",
+  "Do not claim the seats coordinated on the blackboard unless a blackboard summary is included in the thread.",
+  "A blackboard summary is not a chamber verdict and it is not Forge.",
   "Do not claim Forge ran unless an engineering result is included in the thread.",
   "A Forge result is external evidence. It does not decide the council.",
   "Do not execute changes or modify a repository.",
@@ -107,6 +116,7 @@ type ServiceOptions = {
   recentLimit?: number;
   forge?: ForgeBridge | null;
   gather?: (input: { query: string; mode: ProviderMode }) => Promise<EvidenceBundle>;
+  orchestrate?: { plan(input: { objective: string }): Promise<PlanningResult> } | null;
 };
 
 type StartedRun = { runId: string };
@@ -124,6 +134,7 @@ export class ConversationService {
   private readonly recentLimit: number;
   private readonly forge: ForgeBridge | null;
   private readonly gather: (input: { query: string; mode: ProviderMode }) => Promise<EvidenceBundle>;
+  private readonly orchestrate: { plan(input: { objective: string }): Promise<PlanningResult> } | null;
 
   constructor(
     private readonly store: ConversationStore,
@@ -141,6 +152,7 @@ export class ConversationService {
     this.recentLimit = options.recentLimit ?? 8;
     this.forge = options.forge ?? null;
     this.gather = options.gather ?? ((input) => gather({ query: input.query, mode: input.mode }));
+    this.orchestrate = options.orchestrate ?? null;
   }
 
   async create(input?: { metadata?: Record<string, string> }): Promise<ConversationRecord> {
@@ -211,6 +223,7 @@ export class ConversationService {
         text,
         pendingQuestion: record.pendingDeliberation?.question ?? null,
         pendingResearch: record.pendingDeliberation?.research === true,
+        pendingKind: record.pendingDeliberation?.kind === "blackboard" ? "blackboard" : "chamber",
         history: record.messages.map((message) => ({ role: message.role, content: message.content })),
         mode: this.routerMode,
         policy: this.competencePolicy
@@ -229,14 +242,19 @@ export class ConversationService {
       research: decision.research,
       clarifyTarget: decision.clarifyTarget
     });
+    const blackboardOffer = decision.outcome === "offer" && decision.lane === "blackboard";
     if (decision.outcome === "offer" && decision.question) {
       record.pendingDeliberation = {
         question: decision.question,
         reason: decision.reason,
         offeredAt: this.now(),
-        research: decision.research
+        research: blackboardOffer ? false : decision.research,
+        kind: blackboardOffer ? "blackboard" : "chamber"
       };
-      this.pushEvent(record, "deliberation.offered", { reason: decision.reason, questionChars: decision.question.length });
+      this.pushEvent(record, blackboardOffer ? "blackboard.offered" : "deliberation.offered", {
+        reason: decision.reason,
+        questionChars: decision.question.length
+      });
     } else {
       record.pendingDeliberation = null;
     }
@@ -245,7 +263,11 @@ export class ConversationService {
       const assistant = this.appendMessage(record, {
         role: "assistant",
         kind: "chat",
-        content: decision.clarifyTarget === "lookup" ? lookupClarifyCopy() : needsQuestionCopy(),
+        content: decision.clarifyTarget === "lookup"
+          ? lookupClarifyCopy()
+          : decision.clarifyTarget === "blackboard"
+            ? blackboardNeedsObjectiveCopy()
+            : needsQuestionCopy(),
         route: { action: "needs_question", reason: decision.reason }
       });
       record = await this.save(record);
@@ -254,6 +276,10 @@ export class ConversationService {
 
     if (decision.outcome === "deliberate") {
       return this.startDeliberation(record, decision.question ?? "", decision.reason, decision.research, mode);
+    }
+
+    if (decision.outcome === "orchestrate") {
+      return this.startOrchestration(record, decision.question ?? "", decision.reason);
     }
 
     const evidence = decision.outcome === "research"
@@ -279,13 +305,15 @@ export class ConversationService {
       const prose = await this.complete(record, this.recentLimit, evidence);
       if (!prose.trim()) throw new Error("malformed empty response");
       const extracted = extractRecommendation(prose);
-      const suffix = offered ? offerSuffix(decision.reason) : "";
+      const suffix = offered
+        ? blackboardOffer ? blackboardOfferSuffix(decision.reason) : offerSuffix(decision.reason)
+        : "";
       const assistant = this.appendMessage(record, {
         role: "assistant",
         kind: offered ? "offer" : "chat",
         content: boundContent(`${extracted.prose}${suffix}`),
         ...(extracted.recommendation ? { recommendation: extracted.recommendation } : {}),
-        route
+        route: blackboardOffer ? { action: "orchestrate" as const, reason: decision.reason } : route
       });
       this.pushEvent(record, "message.accepted", { role: "assistant", messageId: assistant.messageId, chars: assistant.content.length });
       this.pushEvent(record, "provider.completed", {
@@ -306,19 +334,114 @@ export class ConversationService {
     } catch (error) {
       if (error instanceof ConversationPersistError) throw error;
       const content = offered
-        ? boundContent(`${providerFailureCopy(error)}${offerSuffix(decision.reason)}`)
+        ? boundContent(`${providerFailureCopy(error)}${blackboardOffer ? blackboardOfferSuffix(decision.reason) : offerSuffix(decision.reason)}`)
         : providerFailureCopy(error);
       const assistant = this.appendMessage(record, {
         role: "assistant",
         kind: "error",
         content,
-        route
+        route: blackboardOffer ? { action: "orchestrate", reason: decision.reason } : route
       });
       this.pushEvent(record, "provider.failed", {
         providerName: this.completer.providerName,
         modelName: this.completer.modelName,
         durationMs: Date.now() - started,
         message: error instanceof Error ? error.message.slice(0, 300) : "provider failed"
+      });
+      record = await this.save(record);
+      return { conversation: record, turn: { status: "failed", messageId: assistant.messageId } };
+    }
+  }
+
+  private async startOrchestration(
+    record: ConversationRecord,
+    question: string,
+    reason: string
+  ): Promise<TurnResult> {
+    const prepared = prepareContext(record, this.recentLimit);
+    const objective = blackboardObjective(question, prepared.summary);
+    this.pushEvent(record, "context.assembled", {
+      sources: [{
+        kind: "conversation",
+        reference: "blackboard-excerpt",
+        purpose: "Focused question and folded summary excerpt for the blackboard. The full transcript was not copied.",
+        required: true,
+        trust: "system_context",
+        retrievedAt: this.now()
+      }],
+      totalChars: objective.length,
+      maxContextChars: 4000
+    });
+    if (!this.orchestrate) {
+      const assistant = this.appendMessage(record, {
+        role: "assistant",
+        kind: "error",
+        content: "The blackboard runtime is not connected in this process. The conversation is still open. Nothing was started.",
+        route: { action: "orchestrate", reason }
+      });
+      this.pushEvent(record, "blackboard.failed", { message: "Blackboard runtime is unavailable." });
+      record = await this.save(record);
+      return { conversation: record, turn: { status: "failed", messageId: assistant.messageId } };
+    }
+
+    this.pushEvent(record, "blackboard.started", { objectiveChars: objective.length, reason });
+    try {
+      const result = await this.orchestrate.plan({ objective });
+      if (result.forgeInvoked !== false || result.forgeAuthority !== "none") {
+        throw new Error("The planning session reported Forge authority. The blackboard path does not allow that.");
+      }
+      const summary = blackboardSummary(result);
+      const assistant = this.appendMessage(record, {
+        role: "assistant",
+        kind: "orchestration",
+        content: summary,
+        deliberation: { runId: result.runId, status: "completed", question: question.slice(0, 4000) },
+        route: { action: "orchestrate", reason }
+      });
+      record.orchestrations.push({
+        runId: result.runId,
+        objective,
+        status: "completed",
+        startedAt: this.now(),
+        completedAt: this.now(),
+        summary: summary.slice(0, 4000)
+      });
+      this.pushEvent(record, "blackboard.completed", {
+        runId: result.runId,
+        messageId: assistant.messageId,
+        forgeInvoked: false
+      });
+      this.pushEvent(record, "message.accepted", {
+        role: "assistant",
+        messageId: assistant.messageId,
+        chars: assistant.content.length
+      });
+      record = await this.save(record);
+      return { conversation: record, turn: { status: "completed", messageId: assistant.messageId } };
+    } catch (error) {
+      if (error instanceof ConversationPersistError) throw error;
+      const detail = error instanceof Error ? error.message.replace(/\s+/g, " ").trim().slice(0, 400) : "unknown failure";
+      const runId = runIdOf(error);
+      const assistant = this.appendMessage(record, {
+        role: "assistant",
+        kind: "error",
+        content: `The blackboard session failed: ${detail} The conversation is still open. Forge was not invoked.`,
+        ...(runId ? { deliberation: { runId, status: "failed" as const, question: question.slice(0, 4000) } } : {}),
+        route: { action: "orchestrate" as const, reason }
+      });
+      if (runId) {
+        record.orchestrations.push({
+          runId,
+          objective,
+          status: "failed",
+          startedAt: this.now(),
+          completedAt: this.now(),
+          error: detail.slice(0, 500)
+        });
+      }
+      this.pushEvent(record, "blackboard.failed", {
+        ...(runId ? { runId } : {}),
+        message: detail.slice(0, 300)
       });
       record = await this.save(record);
       return { conversation: record, turn: { status: "failed", messageId: assistant.messageId } };
@@ -958,6 +1081,12 @@ function titleFrom(text: string): string {
   const collapsed = text.replace(/\s+/g, " ").trim();
   if (collapsed.length <= 80) return collapsed;
   return `${collapsed.slice(0, 79)}…`;
+}
+
+function runIdOf(error: unknown): string | undefined {
+  if (!error || typeof error !== "object" || !("runId" in error)) return undefined;
+  const runId = (error as { runId?: unknown }).runId;
+  return typeof runId === "string" && runId.length > 0 ? runId : undefined;
 }
 
 function boundContent(text: string): string {

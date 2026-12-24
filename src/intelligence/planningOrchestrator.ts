@@ -284,7 +284,11 @@ export async function runPlanningSession(input: {
     const message = input.signal?.aborted ? "Run cancelled." : messageOf(error);
     await input.store.appendEvent(runId, { type: "run.failed", payload: { message } }).catch(() => undefined);
     await input.store.setStatus(runId, "failed", message).catch(() => undefined);
-    throw error;
+    const failed = error instanceof Error ? error : new Error(message);
+    if (typeof (failed as { runId?: unknown }).runId !== "string") {
+      Object.assign(failed, { runId });
+    }
+    throw failed;
   }
 }
 

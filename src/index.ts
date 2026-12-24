@@ -16,6 +16,7 @@ import { ProviderRegistry } from "./providers/registry.js";
 import { SeatBindingStore } from "./providers/seatBindings.js";
 import { ImprovementRegistry } from "./intelligence/improvementRegistry.js";
 import { RunStoreBlackboardAdapter } from "./intelligence/collaborationBlackboard.js";
+import { fixturePlanningTool, runPlanningSession } from "./intelligence/planningOrchestrator.js";
 
 async function main() {
   const config = readRuntimeConfig();
@@ -49,7 +50,18 @@ async function main() {
     council,
     createConversationCompleter(config),
     store,
-    { forge }
+    {
+      forge,
+      orchestrate: {
+        plan: (input) => runPlanningSession({
+          store,
+          board: blackboard,
+          providers: council.createCollaborationProviders("mock"),
+          objective: input.objective,
+          tool: fixturePlanningTool()
+        })
+      }
+    }
   );
   conversations.watchRuns(store);
   const app = createApp({ council, store, config, evals, conversations, providerRegistry, seatBindings, improvements, blackboard });

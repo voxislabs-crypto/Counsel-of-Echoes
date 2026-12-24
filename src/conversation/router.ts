@@ -2,21 +2,28 @@ import type { ContextTurn } from "./context.js";
 
 export type RouterMode = "confirm" | "explicit-only";
 
+export type PendingLane = "chamber" | "blackboard";
+
 export type RouteDecision =
   | { action: "converse"; reason: string }
-  | { action: "offer"; reason: string; question: string }
+  | { action: "offer"; reason: string; question: string; lane?: PendingLane }
   | { action: "deliberate"; reason: string; question: string }
-  | { action: "needs_question"; reason: string };
+  | { action: "orchestrate"; reason: string; question: string }
+  | { action: "needs_question"; reason: string; target?: PendingLane };
 
 export type RouteInput = {
   text: string;
   pendingQuestion: string | null;
+  /** Absent means the pending confirmation, if any, convenes the chamber. */
+  pendingKind?: PendingLane;
   history: ContextTurn[];
   mode?: RouterMode;
 };
 
 export type RouterPatterns = {
   explicit: RegExp[];
+  orchestrate: RegExp[];
+  collaborate: RegExp[];
   strong: RegExp[];
   weak: RegExp[];
   yes: RegExp;
@@ -29,6 +36,18 @@ export const defaultRouterPatterns: RouterPatterns = {
     /\b(?:full\s+council|council\s+deliberation|multi-seat|deliberate\s+on\s+this)\b/i,
     /\bput\s+this\s+to\s+the\s+(?:council|chamber)\b/i,
     /\bask\s+the\s+seats\b/i
+  ],
+  orchestrate: [
+    /\bhave\s+the\s+agents\s+(?:coordinate|collaborate|research|break\s+this\s+down)\b/i,
+    /\bhave\s+the\s+seats\s+(?:coordinate|collaborate|research)\b/i,
+    /\bhave\s+them\s+collaborate\b/i,
+    /\bbreak\s+this\s+down\s+and\s+collaborate\b/i
+  ],
+  collaborate: [
+    /\bcollaborate\b/i,
+    /\bcollaboration\b/i,
+    /\bcoordinate\b/i,
+    /\bbreak\s+this\s+down\b/i
   ],
   strong: [
     /\bdecide\s+between\b/i,
@@ -62,6 +81,13 @@ export function routeTurn(input: RouteInput, patterns: RouterPatterns = defaultR
   const pending = input.pendingQuestion;
 
   if (pending && patterns.yes.test(text)) {
+    if (input.pendingKind === "blackboard") {
+      return {
+        action: "orchestrate",
+        reason: "Confirmation accepted.",
+        question: pending
+      };
+    }
     return {
       action: "deliberate",
       reason: "Confirmation accepted.",
@@ -92,6 +118,22 @@ export function routeTurn(input: RouteInput, patterns: RouterPatterns = defaultR
     };
   }
 
+  if (patterns.orchestrate.some((pattern) => pattern.test(text))) {
+    const objective = orchestrationQuestion(text, input.history);
+    if (!objective) {
+      return {
+        action: "needs_question",
+        reason: "Waiting for an objective the blackboard can take up.",
+        target: "blackboard"
+      };
+    }
+    return {
+      action: "orchestrate",
+      reason: "Explicit request for the seats to coordinate.",
+      question: objective
+    };
+  }
+
   const question = text.length >= SUBSTANTIVE_LENGTH ? text.slice(0, 4000) : null;
   if (!question || mode === "explicit-only") {
     return {
@@ -107,7 +149,17 @@ export function routeTurn(input: RouteInput, patterns: RouterPatterns = defaultR
     return {
       action: "offer",
       reason: offer,
-      question
+      question,
+      lane: "chamber"
+    };
+  }
+
+  if (patterns.collaborate.some((pattern) => pattern.test(text))) {
+    return {
+      action: "offer",
+      reason: "The seats can coordinate on the blackboard. Confirm before they start.",
+      question,
+      lane: "blackboard"
     };
   }
 
@@ -145,6 +197,30 @@ export function substantiveQuestion(text: string, history: ContextTurn[]): strin
   }
 
   return null;
+}
+
+function orchestrationQuestion(text: string, history: ContextTurn[]): string | null {
+  const stripped = stripOrchestrationCommand(text);
+  if (stripped.length >= SUBSTANTIVE_LENGTH) return stripped.slice(0, 4000);
+
+  for (const message of [...history].reverse()) {
+    if (message.role !== "user") continue;
+    const body = stripOrchestrationCommand(message.content);
+    if (body.length >= SUBSTANTIVE_LENGTH) return body.slice(0, 4000);
+  }
+
+  return null;
+}
+
+function stripOrchestrationCommand(text: string): string {
+  return text
+    .replace(/\bhave\s+the\s+agents\s+(?:coordinate|collaborate|research|break\s+this\s+down)\b/gi, " ")
+    .replace(/\bhave\s+the\s+seats\s+(?:coordinate|collaborate|research)\b/gi, " ")
+    .replace(/\bhave\s+them\s+collaborate\b/gi, " ")
+    .replace(/\bbreak\s+this\s+down\s+and\s+collaborate\b/gi, " ")
+    .replace(/^[\s,.:;-]+|[\s,.:;-]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function stripCommand(text: string): string {

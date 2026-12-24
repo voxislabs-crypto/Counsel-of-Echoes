@@ -48,19 +48,19 @@ export type InvestigationRecord = {
 const SEATS: Array<{ seat_id: SeatId; seat: string; query: string; match: (relative: string) => boolean }> = [
   {
     seat_id: "gpt",
-    seat: "The Strategist",
+    seat: "Architect",
     query: "specifications, documentation, and project manifests",
     match: isDoc
   },
   {
     seat_id: "claude",
-    seat: "The Analyst",
+    seat: "Contrarian",
     query: "tests and verification files",
     match: isTest
   },
   {
     seat_id: "grok",
-    seat: "Ara",
+    seat: "Catalyst",
     query: "implementation source",
     match: isImpl
   }

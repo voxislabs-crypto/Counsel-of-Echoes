@@ -64,6 +64,41 @@ test("deliberation status stays visible and a failed send keeps the transcript",
   assert.match(interrupted.statusText, /Connection interrupted/);
 });
 
+test("a blackboard summary and a pending coordination offer stay out of the chamber", () => {
+  const finished = reduceConversation(initialConversationView(), {
+    type: "open",
+    conversation: conversation({
+      messages: [
+        { seq: 0, role: "user", kind: "chat", content: "Have the agents coordinate on the harbor vote receipts" },
+        {
+          seq: 1,
+          role: "assistant",
+          kind: "orchestration",
+          content: "Blackboard session run-2 finished.",
+          deliberation: { runId: "run-2", status: "completed", question: "harbor vote receipts" }
+        }
+      ],
+      orchestrations: [{ runId: "run-2", status: "completed" }]
+    })
+  });
+  assert.equal(finished.status, "idle");
+  assert.match(finished.statusText, /blackboard session is in the thread/);
+  assert.equal(finished.orchestrations[0].runId, "run-2");
+  assert.equal(transcriptLines(finished)[1].runId, "run-2");
+
+  const pending = reduceConversation(initialConversationView(), {
+    type: "open",
+    conversation: conversation({
+      pendingDeliberation: {
+        question: "Collaborate on the receipt format.",
+        kind: "blackboard"
+      }
+    })
+  });
+  assert.match(pending.statusText, /coordinate on the blackboard/);
+  assert.doesNotMatch(pending.statusText, /chamber is available/);
+});
+
 test("a running forge task stays visible without opening the chamber", () => {
   const view = reduceConversation(initialConversationView(), {
     type: "open",

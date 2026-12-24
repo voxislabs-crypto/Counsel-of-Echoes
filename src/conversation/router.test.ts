@@ -57,6 +57,68 @@ test("confirmation accepts or declines a pending question", () => {
   assert.equal(continued.action, "converse");
 });
 
+test("an explicit coordination request starts the blackboard and a bare request asks for an objective", () => {
+  const decision = route("Have the agents coordinate on a read-only plan for the harbor vote");
+  assert.equal(decision.action, "orchestrate");
+  if (decision.action !== "orchestrate") return;
+  assert.match(decision.question, /harbor vote/);
+  assert.doesNotMatch(decision.question, /Have the agents/i);
+
+  const fromHistory = route("have the seats research", {
+    history: [{ role: "user", content: "the harbor vote uses paper ballots" }]
+  });
+  assert.equal(fromHistory.action, "orchestrate");
+  if (fromHistory.action !== "orchestrate") return;
+  assert.match(fromHistory.question, /paper ballots/);
+
+  assert.equal(route("please have the agents collaborate").action, "needs_question");
+  const bare = route("break this down and collaborate");
+  assert.equal(bare.action, "needs_question");
+  if (bare.action === "needs_question") assert.equal(bare.target, "blackboard");
+});
+
+test("collaboration without an explicit start offers the blackboard", () => {
+  const decision = route("Please collaborate on the receipt format for the harbor vote.");
+  assert.equal(decision.action, "offer");
+  if (decision.action !== "offer") return;
+  assert.equal(decision.lane, "blackboard");
+  assert.match(decision.reason, /blackboard/);
+});
+
+test("a decision signal still offers the chamber before a softer collaboration cue", () => {
+  const decision = route("Should we keep the queue or switch to a log, and what tradeoffs matter?");
+  assert.equal(decision.action, "offer");
+  if (decision.action !== "offer") return;
+  assert.equal(decision.lane, "chamber");
+});
+
+test("explicit-only still starts coordination and skips a collaboration offer", () => {
+  const started = route("Have the agents break this down for the harbor vote receipts", { mode: "explicit-only" });
+  assert.equal(started.action, "orchestrate");
+
+  const held = route("Please collaborate on the receipt format for the harbor vote.", { mode: "explicit-only" });
+  assert.equal(held.action, "converse");
+});
+
+test("a pending blackboard confirmation starts coordination and a chamber confirmation does not", () => {
+  const accepted = route("yes", {
+    pendingQuestion: "Plan a read-only path for the harbor vote.",
+    pendingKind: "blackboard"
+  });
+  assert.equal(accepted.action, "orchestrate");
+
+  const chamber = route("yes", {
+    pendingQuestion: "Choose the event log or the queue for receipts.",
+    pendingKind: "chamber"
+  });
+  assert.equal(chamber.action, "deliberate");
+});
+
+test("an explicit council request stays on the chamber path", () => {
+  const decision = route("Run the council and have the agents coordinate on the harbor vote");
+  assert.equal(decision.action, "deliberate");
+});
+
 test("router mode and patterns are configurable", () => {
   const text = "Should we keep the queue or switch to a log, and what tradeoffs matter?";
   const held = routeTurn({ text, pendingQuestion: null, history: [], mode: "explicit-only" });

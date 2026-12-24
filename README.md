@@ -41,7 +41,7 @@ The default mode is `mock`, so the app runs without API keys.
 
 ## Provider APIs and LLM Seats
 
-Open **Settings → Provider APIs** to configure OpenAI, Anthropic, xAI, Groq, NVIDIA NIM, OpenRouter, and an Ollama endpoint, test connectivity, and discover models. Save endpoint and credential changes before testing; a connection test uses only the saved provider endpoint and saved credential. **Settings → LLM Seats** assigns a provider and model independently to the existing Strategist, Analyst, and Ara seats. A normal chamber run uses these saved assignments; selecting Mock or Ollama in the chamber remains an explicit legacy-mode override. Run records include a credential-free snapshot of the provider, model, and endpoint used by each seat.
+Open **Settings → Provider APIs** to configure OpenAI, Anthropic, xAI, Groq, NVIDIA NIM, OpenRouter, and an Ollama endpoint, test connectivity, and discover models. Save endpoint and credential changes before testing; a connection test uses only the saved provider endpoint and saved credential. **Settings → LLM Seats** assigns a provider and model independently to the Architect, Contrarian, and Catalyst seats. These are stable conversational identities, not fixed capability boundaries; active assignments can vary independently. A normal chamber run uses these saved assignments; selecting Mock or Ollama in the chamber remains an explicit legacy-mode override. Run records include a credential-free snapshot of the provider, model, and endpoint used by each seat.
 
 Provider credentials are encrypted with AES-256-GCM in `data/providers/registry.json`; seat assignments are stored separately in `data/settings/seat-bindings.json`. Seat assignments use the same temporary-file replacement, and the in-memory assignments change only after that replacement succeeds. These persistence directories and `.env` files are ignored by Git. Before saving API keys, set `COE_CREDENTIAL_ENCRYPTION_KEY` to at least 32 bytes of random material and keep it outside the repository. For example, generate a value with `openssl rand -base64 32` and put it in your server environment. Losing this value makes saved credentials unreadable.
 
@@ -115,11 +115,15 @@ The chamber form still starts a full run on its own. The conversation view can o
 
 The council is composed of three reasoning seats. Voxis is not a fourth participant. It can supply context to an Ollama round, and `COE_INCLUDE_VOXIS` does not change the seat count. The sidecar stays behind `VOXIS_CONTEXT` and `VOXIS_URL`.
 
-1. **The Strategist (ChatGPT)** — Translates questions into clear decisions with concrete tradeoffs and sequencing.
-2. **The Analyst (Claude)** — Pressure-tests assumptions, structures answers rigorously, and surfaces safety gaps.
-3. **Ara, the Chaos Gremlin (Grok agent)** — Cuts through bullshit and analysis paralysis. Direct, sarcastic, impatient. Calls out fluff and keeps the council moving toward actual decisions.
+1. **Architect** — Systems thinking, synthesis, and strategic structure.
+2. **Contrarian** — Critical analysis, evidence scrutiny, and challenging assumptions.
+3. **Catalyst** — Creative disruption, experimentation, and unconventional approaches.
 
-Ara's role is to break the monotone dynamic between the other seats. She has zero tolerance for therapy-speak, over-explaining, or getting stuck in circular debate. Her tone is playful and savage—she rolls her eyes at both Claude and ChatGPT constantly and translates their long-winded answers into normal human speech.
+These are stable conversational identities, not provider names or fixed capability boundaries. Provider/model assignments are interchangeable, and active work roles are separate from seat identity. A seat can take on research, engineering, review, negotiation, or another assignment without changing its name. Catalyst retains the council's direct, irreverent counterweight to over-explaining and circular debate; that conversational style does not restrict its active role.
+
+### Future direction: federation
+
+CoE's longer-term direction includes collaboration among independently governed Councils. Each participating Council must retain its own identity, organizational policy, trust boundary, data custody, capabilities, and audit history. Councils should exchange only explicitly authorized, provenance-tagged artifacts or scoped work requests; federation must not imply unrestricted access to another Council's private context, repositories, credentials, or event history. Identity, active role, policy, capability, and orchestration remain separate concerns. Dynamic Council specializations and recursive/nested Council topologies remain exploratory future options, not current runtime commitments. The detailed principles, prerequisites, and staged threat-model work are recorded in [the collaboration and scope roadmap](docs/intelligence-orchestration/COE_COLLABORATION_AND_SCOPE_ROADMAP.md#future-direction--federated-independently-governed-councils-2026-12-23). Federation-ready boundaries are a design constraint; federation runtime is deferred until the local Council, Forge, Blackboard, provenance, authorization, and operational controls are stable.
 
 The synthesis pass is now judge-driven and vote-aware. It now:
 

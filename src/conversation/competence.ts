@@ -3,6 +3,7 @@ import {
   defaultRouterPatterns,
   deliberationOfferReason,
   routeTurn,
+  type PendingLane,
   type RouteDecision,
   type RouterMode,
   type RouterPatterns
@@ -13,7 +14,8 @@ export const competenceOutcomes = [
   "clarify",
   "research",
   "offer",
-  "deliberate"
+  "deliberate",
+  "orchestrate"
 ] as const;
 
 export type CompetenceOutcome = (typeof competenceOutcomes)[number];
@@ -23,9 +25,10 @@ export type CompetenceAction =
   | "needs_question"
   | "research"
   | "offer"
-  | "deliberate";
+  | "deliberate"
+  | "orchestrate";
 
-export type ClarifyTarget = "chamber" | "lookup";
+export type ClarifyTarget = "chamber" | "lookup" | "blackboard";
 
 export type CompetenceDecision = {
   outcome: CompetenceOutcome;
@@ -34,6 +37,8 @@ export type CompetenceDecision = {
   question: string | null;
   research: boolean;
   clarifyTarget: ClarifyTarget | null;
+  /** Set when the route is a chamber or blackboard offer, or a blackboard start. */
+  lane?: PendingLane;
 };
 
 export type CompetencePolicy = "full" | "route-only";
@@ -43,6 +48,7 @@ export type CompetenceInput = {
   pendingQuestion: string | null;
   /** Absent means false. A later `yes` reads this stored bit. It does not re-scan the word "yes". */
   pendingResearch?: boolean;
+  pendingKind?: PendingLane;
   history: ContextTurn[];
   mode?: RouterMode;
   policy?: CompetencePolicy;
@@ -87,7 +93,7 @@ export function scoreCompetence(
   outcome: CompetenceOutcome,
   winner: "council" | "baseline" | "tie"
 ): boolean {
-  if (outcome === "clarify") return false;
+  if (outcome === "clarify" || outcome === "orchestrate") return false;
   if (outcome === "offer") return true;
   if (winner === "council") return outcome === "deliberate";
   return outcome === "respond" || outcome === "research";
@@ -96,7 +102,8 @@ export function scoreCompetence(
 export function assertCompetenceShape(decision: CompetenceDecision): void {
   const carriesQuestion = decision.outcome === "offer"
     || decision.outcome === "deliberate"
-    || decision.outcome === "research";
+    || decision.outcome === "research"
+    || decision.outcome === "orchestrate";
   const researchAllowed = decision.outcome === "research"
     || decision.outcome === "offer"
     || decision.outcome === "deliberate";
@@ -105,7 +112,8 @@ export function assertCompetenceShape(decision: CompetenceDecision): void {
     clarify: "needs_question",
     research: "research",
     offer: "offer",
-    deliberate: "deliberate"
+    deliberate: "deliberate",
+    orchestrate: "orchestrate"
   };
   const reasonOk = typeof decision.reason === "string"
     && decision.reason.length >= 1
@@ -115,14 +123,18 @@ export function assertCompetenceShape(decision: CompetenceDecision): void {
     ? typeof decision.question === "string"
     : decision.question === null;
   const clarifyOk = decision.outcome === "clarify"
-    ? decision.clarifyTarget === "chamber" || decision.clarifyTarget === "lookup"
+    ? decision.clarifyTarget === "chamber" || decision.clarifyTarget === "lookup" || decision.clarifyTarget === "blackboard"
     : decision.clarifyTarget === null;
+  const laneOk = decision.outcome === "orchestrate"
+    ? decision.lane === "blackboard"
+    : decision.lane === undefined || decision.lane === "chamber" || decision.lane === "blackboard";
   if (
     decision.action !== actionByOutcome[decision.outcome]
     || !reasonOk
     || !researchOk
     || !questionOk
     || !clarifyOk
+    || !laneOk
   ) {
     throw new Error("Competence decision is internally inconsistent.");
   }
@@ -149,6 +161,7 @@ export function decideCompetence(
     const routed = routeTurn({
       text: input.text,
       pendingQuestion: input.pendingQuestion,
+      pendingKind: input.pendingKind,
       history: input.history,
       mode: input.mode
     }, patterns);
@@ -192,7 +205,19 @@ function project(routed: RouteDecision, research: boolean): CompetenceDecision {
       reason: routed.reason,
       question: null,
       research: false,
-      clarifyTarget: "chamber"
+      clarifyTarget: routed.target ?? "chamber"
+    };
+  }
+
+  if (routed.action === "orchestrate") {
+    return {
+      outcome: "orchestrate",
+      action: "orchestrate",
+      reason: routed.reason,
+      question: routed.question,
+      research: false,
+      clarifyTarget: null,
+      lane: "blackboard"
     };
   }
 
@@ -202,8 +227,9 @@ function project(routed: RouteDecision, research: boolean): CompetenceDecision {
       action: "offer",
       reason: routed.reason,
       question: routed.question,
-      research,
-      clarifyTarget: null
+      research: routed.lane === "blackboard" ? false : research,
+      clarifyTarget: null,
+      lane: routed.lane ?? "chamber"
     };
   }
 
@@ -213,12 +239,14 @@ function project(routed: RouteDecision, research: boolean): CompetenceDecision {
     reason: research ? AUTHORIZED_DELIBERATION_REASON : routed.reason,
     question: routed.question,
     research,
-    clarifyTarget: null
+    clarifyTarget: null,
+    lane: "chamber"
   };
 }
 
 function projectAuthorized(routed: RouteDecision, input: CompetenceInput): CompetenceDecision {
-  if (routed.action === "needs_question") return project(routed, false);
+  if (routed.action === "needs_question" || routed.action === "orchestrate") return project(routed, false);
+  if (routed.action === "offer" && routed.lane === "blackboard") return project(routed, false);
   if (routed.action === "deliberate" && routed.reason === "Confirmation accepted.") {
     return project(routed, input.pendingResearch === true);
   }

@@ -41,6 +41,7 @@ function assertProjected(text: string, extras: Partial<CompetenceInput> = {}, pa
   const routed = routeTurn({
     text: input.text,
     pendingQuestion: input.pendingQuestion,
+    pendingKind: input.pendingKind,
     history: input.history,
     mode: input.mode
   }, patterns);
@@ -54,7 +55,7 @@ function assertProjected(text: string, extras: Partial<CompetenceInput> = {}, pa
     assert.equal(decision.clarifyTarget, null, text);
   } else if (routed.action === "needs_question") {
     assert.equal(decision.outcome, "clarify", text);
-    assert.equal(decision.clarifyTarget, "chamber", text);
+    assert.equal(decision.clarifyTarget, routed.target ?? "chamber", text);
     assert.equal(decision.question, null, text);
   } else {
     assert.equal(decision.outcome, routed.action, text);
@@ -258,7 +259,8 @@ test("scoreCompetence matches the outcome table", () => {
     clarify: { council: false, baseline: false, tie: false },
     research: { council: false, baseline: true, tie: true },
     offer: { council: true, baseline: true, tie: true },
-    deliberate: { council: true, baseline: false, tie: false }
+    deliberate: { council: true, baseline: false, tie: false },
+    orchestrate: { council: false, baseline: false, tie: false }
   };
   for (const winner of winners) {
     assert.equal(scoreCompetence("research", winner), scoreCompetence("respond", winner));
@@ -274,6 +276,37 @@ test("a mountain name does not authorize research on a convene", () => {
   assert.equal(decision.action, "deliberate");
   assert.equal(decision.research, false);
   assert.equal(decision.reason, "Explicit request for the council.");
+});
+
+test("explicit coordination is a blackboard start and does not gather or convene", () => {
+  const decision = decide("Have the agents research a read-only plan for the harbor vote");
+  assert.equal(decision.outcome, "orchestrate");
+  assert.equal(decision.action, "orchestrate");
+  assert.equal(decision.lane, "blackboard");
+  assert.equal(decision.research, false);
+  assert.match(decision.question ?? "", /harbor vote/);
+  assert.doesNotMatch(decision.question ?? "", /Have the agents/i);
+});
+
+test("a collaboration offer stays confirm-first and explicit-only keeps it in the thread", () => {
+  const offered = decide("Please collaborate on the receipt format for the harbor vote.");
+  assert.equal(offered.outcome, "offer");
+  assert.equal(offered.lane, "blackboard");
+  assert.equal(offered.research, false);
+
+  const held = decide("Please collaborate on the receipt format for the harbor vote.", { mode: "explicit-only" });
+  assert.equal(held.outcome, "respond");
+  assert.equal(held.research, false);
+});
+
+test("a pending blackboard yes starts coordination", () => {
+  const decision = decide("yes", {
+    pendingQuestion: PENDING,
+    pendingKind: "blackboard"
+  });
+  assert.equal(decision.outcome, "orchestrate");
+  assert.equal(decision.research, false);
+  assert.equal(decision.question, PENDING);
 });
 
 test("a plain convene keeps routeTurn's reason", () => {

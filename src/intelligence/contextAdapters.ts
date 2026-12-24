@@ -109,6 +109,9 @@ function isCompletedArtifact(
   message: ConversationMessage,
   engineeringByTask: Map<string, ConversationRecord["engineering"][number]>
 ): boolean {
+  if (message.kind === "orchestration") {
+    return message.deliberation?.status === "completed";
+  }
   if (message.kind === "interpretation") {
     return message.deliberation?.status === "completed";
   }
@@ -122,6 +125,9 @@ function artifactHeading(
   message: ConversationMessage,
   engineering: ConversationRecord["engineering"][number] | undefined
 ): string {
+  if (message.kind === "orchestration" && message.deliberation?.status === "completed") {
+    return `Completed blackboard session (run ${message.deliberation.runId}).`;
+  }
   if (message.deliberation?.status === "completed") {
     return `Completed council deliberation (run ${message.deliberation.runId}).`;
   }

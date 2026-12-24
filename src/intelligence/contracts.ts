@@ -112,7 +112,7 @@ export const routePlanSchema = z.object({
   intent: taskIntentSchema,
   context: contextPlanSchema,
   seatProfileId: boundedText(80).nullable().default(null),
-  competenceOutcome: z.enum(["respond", "clarify", "research", "offer", "deliberate"]),
+  competenceOutcome: z.enum(["respond", "clarify", "research", "offer", "deliberate", "orchestrate"]),
   engineeringAction: z.enum(["none", "hold", "needs_objective", "invoke"]),
   mayConvene: z.boolean(),
   mayResearch: z.boolean(),

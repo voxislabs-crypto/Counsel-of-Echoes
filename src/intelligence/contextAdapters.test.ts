@@ -148,6 +148,26 @@ test("prior artifact adapter includes only completed persisted assistant outputs
   assert.equal(priorArtifactMaterialsForConversation(record, "2026-12-13T12:00:00.000Z", 1)[0].reference?.endsWith("#recommendation"), true);
 });
 
+test("a completed blackboard summary is a prior artifact and a private seat note is not", () => {
+  const record = {
+    conversationId: "00000000-0000-4000-8000-000000000003",
+    engineering: [],
+    messages: [{
+      messageId: "board-done",
+      seq: 0,
+      role: "assistant" as const,
+      kind: "orchestration" as const,
+      content: "Blackboard session run-9 finished. Forge was not invoked.",
+      createdAt: "2026-12-22T00:00:00.000Z",
+      deliberation: { runId: "run-9", status: "completed" as const, question: "Plan the harbor vote receipts." }
+    }]
+  } satisfies Pick<import("../conversation/schemas.js").ConversationRecord, "conversationId" | "messages" | "engineering">;
+  const materials = priorArtifactMaterialsForConversation(record, "2026-12-22T01:00:00.000Z");
+  assert.equal(materials.length, 1);
+  assert.match(materials[0]?.content ?? "", /Completed blackboard session \(run run-9\)/);
+  assert.match(materials[0]?.content ?? "", /Forge was not invoked/);
+});
+
 test("prior artifact adapter bounds each artifact and never reaches across conversation records", () => {
   const record = {
     conversationId: "00000000-0000-4000-8000-000000000002",

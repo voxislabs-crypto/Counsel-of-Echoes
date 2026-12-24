@@ -10,6 +10,9 @@ import type { ProviderMode } from "../providers/types.js";
 import type { EvidenceBundle } from "../research/schemas.js";
 import { renderEvidenceData } from "../research/service.js";
 import { buildSourceQuery } from "../research/searchText.js";
+import { RunStoreBlackboardAdapter } from "../intelligence/collaborationBlackboard.js";
+import { runPlanningSession } from "../intelligence/planningOrchestrator.js";
+import { MockProvider } from "../providers/mockProvider.js";
 import { RunStore } from "../store/runStore.js";
 import type { CompetenceDecision, CompetenceInput } from "./competence.js";
 import { lookupClarifyCopy, offerSuffix } from "./deliberation.js";
@@ -41,6 +44,7 @@ type Harness = {
   calls: unknown[];
   completions: Array<{ system: string; contents: string[] }>;
   gathers: Array<{ query: string; mode: ProviderMode }>;
+  plans: string[];
 };
 
 async function harness(options: {
@@ -50,6 +54,7 @@ async function harness(options: {
   writer?: (target: string, contents: string) => Promise<void>;
   forge?: ForgeBridge | null;
   gather?: (input: { query: string; mode: ProviderMode }) => Promise<EvidenceBundle>;
+  planning?: boolean;
 } = {}): Promise<Harness> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "coe-thread-"));
   const runs = new RunStore(path.join(dir, "runs"));
@@ -59,6 +64,8 @@ async function harness(options: {
   const calls: unknown[] = [];
   const completions: Array<{ system: string; contents: string[] }> = [];
   const gathers: Array<{ query: string; mode: ProviderMode }> = [];
+  const plans: string[] = [];
+  const board = new RunStoreBlackboardAdapter(runs);
   const council: DeliberationStarter = {
     async startRun(input: unknown) {
       calls.push(input);
@@ -86,12 +93,23 @@ async function harness(options: {
     recentLimit: options.recentLimit,
     competence: options.competence,
     forge: options.forge,
+    orchestrate: options.planning ? {
+      async plan(input: { objective: string }) {
+        plans.push(input.objective);
+        return runPlanningSession({
+          store: runs,
+          board,
+          providers: [new MockProvider("gpt"), new MockProvider("claude"), new MockProvider("grok")],
+          objective: input.objective
+        });
+      }
+    } : null,
     gather: options.gather ?? (async (input) => {
       gathers.push(input);
       return { ...stubBundle, query: input.query };
     })
   });
-  return { dir, runs, conversations, service, calls, completions, gathers };
+  return { dir, runs, conversations, service, calls, completions, gathers, plans };
 }
 
 test("a conversation continues across turns without a council run", async () => {
@@ -809,6 +827,135 @@ test("a gather-sources offer stores research and a later lookup clears it", asyn
   }
 });
 
+test("an explicit coordination request runs the blackboard and returns the plan to the thread", async () => {
+  const { dir, runs, service, calls, completions, gathers, plans } = await harness({
+    planning: true,
+    recentLimit: 1
+  });
+  try {
+    const created = await service.create();
+    const early = `UNIQUE_EARLY_TOKEN ${"paper ".repeat(40)}UNIQUE_TAIL_TOKEN`;
+    await service.postMessage(created.conversationId, early);
+    await service.postMessage(created.conversationId, "A later note about the queue.");
+    const before = completions.length;
+    const turn = await service.postMessage(
+      created.conversationId,
+      "Have the agents coordinate on a read-only plan for the harbor vote"
+    );
+    assert.equal(calls.length, 0);
+    assert.equal(gathers.length, 0);
+    assert.equal(completions.length, before);
+    assert.equal(turn.turn.status, "completed");
+    assert.equal(turn.conversation.deliberations.length, 0);
+    assert.equal(turn.conversation.engineering.length, 0);
+    assert.equal(turn.conversation.orchestrations.length, 1);
+    assert.equal(turn.conversation.orchestrations[0]?.status, "completed");
+    assert.equal(turn.conversation.messages.at(-1)?.kind, "orchestration");
+    assert.match(turn.conversation.messages.at(-1)?.content ?? "", /Forge was not invoked/);
+    assert.match(turn.conversation.messages.at(-1)?.content ?? "", /not a chamber verdict/);
+    assert.match(turn.conversation.messages.at(-1)?.content ?? "", /Resolution trace/);
+    assert.equal(turn.conversation.messages.at(-1)?.deliberation?.runId, turn.conversation.orchestrations[0]?.runId);
+    const objective = plans[0] ?? "";
+    assert.match(objective, /harbor vote/);
+    assert.doesNotMatch(objective, /UNIQUE_TAIL_TOKEN/);
+    assert.ok(objective.length <= 4000);
+    const run = runs.getRun(turn.conversation.orchestrations[0]?.runId ?? "");
+    assert.equal(run?.status, "completed");
+    assert.ok(run?.synthesis);
+    assert.equal(run?.events.some((event) => event.type.includes("forge")), false);
+    const shared = await new RunStoreBlackboardAdapter(runs).readCouncilWorkspace({
+      runId: run?.runId ?? ""
+    });
+    assert.equal(shared.contributions.length, 3);
+    assert.equal(shared.challenges.length, 3);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a collaboration offer waits, and yes starts the blackboard rather than the chamber", async () => {
+  const { dir, service, calls, plans } = await harness({ planning: true });
+  try {
+    const created = await service.create();
+    const offered = await service.postMessage(
+      created.conversationId,
+      "Please collaborate on the receipt format for the harbor vote."
+    );
+    assert.equal(offered.turn.status, "offered");
+    assert.equal(calls.length, 0);
+    assert.equal(plans.length, 0);
+    assert.equal(offered.conversation.pendingDeliberation?.kind, "blackboard");
+    assert.match(offered.conversation.messages.at(-1)?.content ?? "", /Reply yes to have the seats coordinate/);
+    assert.equal(offered.conversation.messages.at(-1)?.route?.action, "orchestrate");
+
+    const accepted = await service.postMessage(created.conversationId, "yes");
+    assert.equal(calls.length, 0);
+    assert.equal(plans.length, 1);
+    assert.equal(accepted.conversation.pendingDeliberation, null);
+    assert.equal(accepted.conversation.orchestrations[0]?.status, "completed");
+    assert.equal(accepted.conversation.deliberations.length, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a declined collaboration offer and an explicit council request leave the blackboard idle", async () => {
+  const { dir, service, calls, plans } = await harness({ planning: true });
+  try {
+    const created = await service.create();
+    await service.postMessage(created.conversationId, "Please collaborate on the receipt format for the harbor vote.");
+    const declined = await service.postMessage(created.conversationId, "no");
+    assert.equal(plans.length, 0);
+    assert.equal(declined.conversation.pendingDeliberation, null);
+    assert.equal(declined.conversation.orchestrations.length, 0);
+
+    const chamber = await service.postMessage(
+      created.conversationId,
+      "Run the council and have the agents coordinate on the harbor vote"
+    );
+    assert.equal(chamber.turn.status, "deliberating");
+    assert.equal(calls.length, 1);
+    assert.equal(plans.length, 0);
+    assert.equal(chamber.conversation.orchestrations.length, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("ask Forge does not start the blackboard, and a missing runtime does not start the chamber", async () => {
+  const armed = await harness({ planning: true });
+  try {
+    const created = await armed.service.create();
+    const forge = await armed.service.postMessage(
+      created.conversationId,
+      "Ask Forge to audit the harbor vote receipts"
+    );
+    assert.equal(armed.plans.length, 0);
+    assert.equal(armed.calls.length, 0);
+    assert.equal(forge.conversation.messages.at(-1)?.kind, "engineering");
+    assert.equal(forge.conversation.orchestrations.length, 0);
+  } finally {
+    await rm(armed.dir, { recursive: true, force: true });
+  }
+
+  const closed = await harness();
+  try {
+    const created = await closed.service.create();
+    const turn = await closed.service.postMessage(
+      created.conversationId,
+      "Have the agents coordinate on a read-only plan for the harbor vote"
+    );
+    assert.equal(closed.calls.length, 0);
+    assert.equal(closed.plans.length, 0);
+    assert.equal(turn.turn.status, "failed");
+    assert.match(turn.conversation.messages.at(-1)?.content ?? "", /not connected/);
+    assert.equal(turn.conversation.orchestrations.length, 0);
+    assert.equal(turn.conversation.deliberations.length, 0);
+  } finally {
+    await rm(closed.dir, { recursive: true, force: true });
+  }
+});
+
 test("a pending deliberation without research still parses", () => {
   const parsed = pendingDeliberationSchema.parse({
     question: "Choose the event log or the queue for receipts.",
@@ -817,4 +964,5 @@ test("a pending deliberation without research still parses", () => {
   });
   assert.equal(parsed.question, "Choose the event log or the queue for receipts.");
   assert.equal(parsed.research, undefined);
+  assert.equal(parsed.kind, "chamber");
 });

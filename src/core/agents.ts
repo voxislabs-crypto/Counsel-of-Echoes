@@ -16,7 +16,7 @@ export const agentProfiles: Record<AgentId, AgentProfile> = {
   gpt: {
     id: "gpt",
     label: "GPT",
-    seat: "The Strategist",
+    seat: "Architect",
     role: "Translate the question into a clear plan with concrete next actions.",
     color: "#D95D39",
     accent: "#F4C6A8",
@@ -25,7 +25,7 @@ export const agentProfiles: Record<AgentId, AgentProfile> = {
   claude: {
     id: "claude",
     label: "Claude",
-    seat: "The Analyst",
+    seat: "Contrarian",
     role: "Pressure-test assumptions, structure the answer, and surface risks.",
     color: "#2E4057",
     accent: "#BFD7EA",
@@ -34,7 +34,7 @@ export const agentProfiles: Record<AgentId, AgentProfile> = {
   grok: {
     id: "grok",
     label: "Ara",
-    seat: "The Chaos Gremlin",
+    seat: "Catalyst",
     role: "Cut through bullshit, translate long-winded answers into human speech, and push the council toward actual decisions instead of paralysis.",
     color: "#2A7F62",
     accent: "#B9E5D2",
