@@ -1,6 +1,7 @@
 import express from "express";
+import { timingSafeEqual } from "node:crypto";
 import path from "node:path";
-import { RunStore } from "../store/runStore.js";
+import { RunStore, type SessionLifecycleEventInput } from "../store/runStore.js";
 import { CouncilService } from "../core/council.js";
 import type { RuntimeConfig } from "../providers/index.js";
 import type { ProviderMode } from "../providers/types.js";
@@ -18,7 +19,7 @@ import {
 } from "../providers/seatBindings.js";
 import { EvalService } from "../evals/service.js";
 import { ImprovementRegistry, ImprovementRegistryError, improvementLifecycleSchema } from "../intelligence/improvementRegistry.js";
-import type { CollaborationBlackboard } from "../intelligence/collaborationFabricContracts.js";
+import type { CollaborationBlackboard, ConversationalBlackboard } from "../intelligence/collaborationFabricContracts.js";
 import { RunStoreBlackboardAdapter } from "../intelligence/collaborationBlackboard.js";
 import { fixturePlanningTool, runPlanningSession } from "../intelligence/planningOrchestrator.js";
 import {
@@ -31,6 +32,9 @@ import {
   isAllowedLocalOrigin,
   readSecurityHeaders,
 } from "./security.js";
+import { attachCouncilLoop, CouncilLoopHost } from "../councilLoop/host.js";
+import { createSeatSpeaker } from "../councilLoop/seatCall.js";
+import { isPublicRunEvent } from "./runEventVisibility.js";
 
 type AppDependencies = {
   council: CouncilService;
@@ -42,6 +46,7 @@ type AppDependencies = {
   seatBindings?: SeatBindingStore;
   improvements?: ImprovementRegistry;
   blackboard?: CollaborationBlackboard;
+  conversationalBlackboard?: ConversationalBlackboard;
 };
 
 export function createApp({
@@ -54,6 +59,7 @@ export function createApp({
   seatBindings,
   improvements,
   blackboard,
+  conversationalBlackboard,
 }: AppDependencies) {
   const app = express();
   const publicDir = path.resolve(process.cwd(), "public");
@@ -80,7 +86,8 @@ export function createApp({
     }
     if (
       request.path.startsWith("/api") &&
-      ["POST", "PUT", "PATCH", "DELETE"].includes(request.method)
+      ["POST", "PUT", "PATCH", "DELETE"].includes(request.method) &&
+      request.path !== "/api/integrations/voxis/session-events"
     ) {
       if (!headers.origin || headers.csrf !== "1") {
         response
@@ -96,6 +103,37 @@ export function createApp({
 
   app.use(express.json({ limit: "1mb" }));
   app.use(express.static(publicDir));
+
+  app.post("/api/integrations/voxis/session-events", async (request, response) => {
+    const expectedToken = process.env.COE_VOXIS_SESSION_EVENTS_TOKEN?.trim();
+    if (!expectedToken) {
+      response.status(503).json({ message: "Voxis session event integration is not configured." });
+      return;
+    }
+    const suppliedToken = request.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
+    const expected = Buffer.from(expectedToken, "utf8");
+    const supplied = Buffer.from(suppliedToken, "utf8");
+    if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) {
+      response.status(401).json({ message: "Unauthorized integration request." });
+      return;
+    }
+
+    try {
+      const event = readSessionLifecycleEvent(request.body?.event);
+      const idempotencyKey = typeof request.body?.idempotencyKey === "string"
+        ? request.body.idempotencyKey
+        : undefined;
+      const receipt = await store.appendSessionEventWithReceipt(event, { idempotencyKey });
+      response.status(receipt.duplicate ? 200 : 202).json({
+        eventId: receipt.event.eventId,
+        sessionId: receipt.event.sessionId,
+        seq: receipt.event.seq,
+        duplicate: receipt.duplicate
+      });
+    } catch (error) {
+      response.status(400).json({ message: errorMessage(error, "Invalid session lifecycle event.") });
+    }
+  });
 
   app.get("/api/config", (_request, response) => {
     response.json({
@@ -295,15 +333,18 @@ export function createApp({
       response.status(503).json({ message: "Seat settings are unavailable." });
       return;
     }
-    if (
-      !Array.isArray(request.body?.bindings) ||
-      request.body.bindings.length !== councilSeatIds.length
-    ) {
+    const rawBindings = request.body?.bindings;
+    const seatIds = Array.isArray(rawBindings)
+      ? rawBindings.map((item) => (item && typeof item === "object" ? (item as { seatId?: unknown }).seatId : undefined))
+      : [];
+    const votingReady = councilSeatIds.every((seatId) => seatIds.filter((id) => id === seatId).length === 1);
+    const judgeCount = seatIds.filter((id) => id === "judge").length;
+    if (!Array.isArray(rawBindings) || !votingReady || judgeCount !== 1 || seatIds.length !== councilSeatIds.length + 1) {
       response
         .status(400)
         .json({
           message:
-            "Assign a provider and model to each of the three Council seats.",
+            "Assign a provider and model to Architect, Contrarian, Catalyst, and the mandatory Judge. The Judge supervises the Council and does not vote.",
         });
       return;
     }
@@ -314,6 +355,20 @@ export function createApp({
           .map((provider) => [provider.providerId, provider]),
       );
       const bindings = request.body.bindings as Array<Record<string, unknown>>;
+      if (
+        config.providerMode === "live" &&
+        bindings.some(
+          (binding) =>
+            binding.providerId !== "openrouter" ||
+            typeof binding.modelId !== "string" ||
+            !binding.modelId.trim().endsWith(":free"),
+        )
+      ) {
+        throw new Error("Zero-cost live mode only permits OpenRouter :free model bindings.");
+      }
+      const savedBySeat = new Map(
+        seatBindings.getBindings().map((binding) => [binding.seatId, binding]),
+      );
       for (const binding of bindings) {
         const provider = availableProviders.get(
           binding.providerId as ProviderId,
@@ -323,12 +378,16 @@ export function createApp({
             `${String(binding.providerId)} is not configured and enabled.`,
           );
         }
-        if (
-          typeof binding.modelId !== "string" ||
-          !provider.models.includes(binding.modelId)
-        ) {
+        const modelId = typeof binding.modelId === "string" ? binding.modelId.trim() : "";
+        const previous = savedBySeat.get(binding.seatId as "gpt" | "claude" | "grok" | "judge");
+        const kept =
+          previous?.providerId === binding.providerId && previous?.modelId === modelId;
+        if (!modelId || (!provider.models.includes(modelId) && !kept)) {
+          const seatName = { gpt: "Architect", claude: "Contrarian", grok: "Catalyst", judge: "Judge" }[
+            String(binding.seatId)
+          ] ?? String(binding.seatId);
           throw new Error(
-            `The selected model is not available for ${String(binding.providerId)}.`,
+            `${seatName} is assigned ${modelId || "no model"}, which is not in the ${String(binding.providerId)} catalog. Choose a discovered model for that seat.`,
           );
         }
       }
@@ -427,7 +486,10 @@ export function createApp({
       return;
     }
 
-    response.json(run);
+    response.json({
+      ...run,
+      events: run.events.filter((event) => isPublicRunEvent(event.type))
+    });
   });
 
   app.get("/api/runs/:runId/blackboard", async (request, response) => {
@@ -485,24 +547,14 @@ export function createApp({
     }
   });
 
-  app.get("/api/runs/:runId/workspace/:seatId", async (request, response) => {
-    if (!(blackboard instanceof RunStoreBlackboardAdapter)) {
-      response.status(503).json({ message: "Blackboard runtime is unavailable." });
-      return;
-    }
+  app.get("/api/runs/:runId/workspace/:seatId", (request, response) => {
     if (!councilSeatIds.includes(request.params.seatId as (typeof councilSeatIds)[number])) {
       response.status(400).json({ message: "Seat must be gpt, claude, or grok." });
       return;
     }
-    try {
-      response.json(await blackboard.readSeatWorkspace({
-        runId: request.params.runId,
-        seatId: request.params.seatId as (typeof councilSeatIds)[number]
-      }));
-    } catch (error) {
-      const message = errorMessage(error, "Seat workspace could not be read.");
-      response.status(message.startsWith("Unknown run:") ? 404 : 409).json({ message });
-    }
+    response.status(403).json({
+      message: "Private seat workspaces are not exposed through the public HTTP API. An authenticated seat identity is required."
+    });
   });
 
   app.post("/api/orchestration/plans", async (request, response) => {
@@ -610,29 +662,37 @@ export function createApp({
       const text =
         typeof request.body?.text === "string" ? request.body.text : "";
 
+      const wantsStream = request.headers.accept?.includes("text/event-stream") === true;
+      if (wantsStream) {
+        response.status(200);
+        response.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+        response.setHeader("Cache-Control", "no-cache, no-transform");
+        response.setHeader("Connection", "keep-alive");
+        response.flushHeaders();
+      }
       try {
         const result = await conversations.postMessage(
           request.params.conversationId,
           text,
           readMode(request.body?.mode),
+          wantsStream ? (token) => response.write(`event: token\ndata: ${JSON.stringify({ token })}\n\n`) : undefined
         );
-        response.json(result);
+        if (wantsStream) {
+          response.write(`event: complete\ndata: ${JSON.stringify(result)}\n\n`);
+          response.end();
+        } else {
+          response.json(result);
+        }
       } catch (error) {
-        if (error instanceof ConversationNotFound) {
-          response.status(404).json({ message: error.message });
-          return;
+        const status = error instanceof ConversationNotFound ? 404
+          : error instanceof ConversationPersistError ? 500 : 400;
+        const message = errorMessage(error, "Could not accept the message");
+        if (wantsStream) {
+          response.write(`event: error\ndata: ${JSON.stringify({ message })}\n\n`);
+          response.end();
+        } else {
+          response.status(status).json({ message });
         }
-
-        if (error instanceof ConversationPersistError) {
-          response.status(500).json({ message: error.message });
-          return;
-        }
-
-        response
-          .status(400)
-          .json({
-            message: errorMessage(error, "Could not accept the message"),
-          });
       }
     },
   );
@@ -681,11 +741,55 @@ export function createApp({
     response.json(result);
   });
 
+  attachCouncilLoop(app, new CouncilLoopHost(() => {
+    if (!providerRegistry || !seatBindings) {
+      throw namedLoopError("Seat settings are unavailable.");
+    }
+    return createSeatSpeaker(config, providerRegistry, seatBindings.getBindings());
+  }, store, conversationalBlackboard));
+
   app.get("*", (_request, response) => {
     response.sendFile(path.join(publicDir, "index.html"));
   });
 
   return app;
+}
+
+function readSessionLifecycleEvent(value: unknown): SessionLifecycleEventInput {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Session event must be an object.");
+  }
+  const event = value as Record<string, unknown>;
+  const payload = event.payload;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error("Session event payload must be an object.");
+  }
+  const details = payload as Record<string, unknown>;
+  if (event.type !== "conversation.session.created" && event.type !== "conversation.session.activity" && event.type !== "conversation.session.expired") {
+    throw new Error("Unsupported session event type.");
+  }
+  if (typeof event.sessionId !== "string" || typeof event.occurredAt !== "string" ||
+      details.schemaVersion !== 1 || typeof details.personalityId !== "number" ||
+      typeof details.createdAt !== "string" || typeof details.lastActivityAt !== "string" ||
+      typeof details.absoluteExpiresAt !== "string" ||
+      !(details.expiredAt === null || typeof details.expiredAt === "string") ||
+      !(details.expiryReason === null || details.expiryReason === "idle_timeout" || details.expiryReason === "absolute_lifetime")) {
+    throw new Error("Session event fields are incomplete or invalid.");
+  }
+  return {
+    sessionId: event.sessionId,
+    type: event.type,
+    occurredAt: event.occurredAt,
+    payload: {
+      schemaVersion: 1,
+      personalityId: details.personalityId,
+      createdAt: details.createdAt,
+      lastActivityAt: details.lastActivityAt,
+      absoluteExpiresAt: details.absoluteExpiresAt,
+      expiredAt: details.expiredAt,
+      expiryReason: details.expiryReason
+    }
+  };
 }
 
 function readMetadata(value: unknown): Record<string, string> {
@@ -706,6 +810,12 @@ function readMetadata(value: unknown): Record<string, string> {
   }
 
   return metadata;
+}
+
+function namedLoopError(message: string): Error {
+  const error = new Error(message);
+  error.name = "ValidationError";
+  return error;
 }
 
 function errorMessage(error: unknown, fallback: string): string {

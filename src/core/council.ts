@@ -455,6 +455,19 @@ export class CouncilService {
   private createRunProviders(modeOverride?: ProviderMode): CouncilProvider[] {
     if (this.providerSource) return this.providerSource(modeOverride);
     const bindings = this.seatBindings?.getBindings() ?? [];
+    const requestedMode = modeOverride ?? this.config.providerMode;
+    if (requestedMode === "live") {
+      if (!this.providerRegistry || bindings.length === 0) {
+        throw new Error("Zero-cost live mode requires explicit provider and model bindings for every Council seat.");
+      }
+      const nonFreeBindings = bindings.filter(
+        (binding) => binding.providerId !== "openrouter" || !binding.modelId.endsWith(":free")
+      );
+      if (nonFreeBindings.length > 0) {
+        throw new Error("Zero-cost live mode only permits verified OpenRouter :free model bindings.");
+      }
+      return createBoundProviders(this.config, this.providerRegistry, bindings);
+    }
     if (modeOverride === undefined && bindings.length > 0 && this.providerRegistry) {
       return createBoundProviders(this.config, this.providerRegistry, bindings);
     }

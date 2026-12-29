@@ -131,8 +131,7 @@ export function resolveSeatPlan(input: {
 }): SeatPlanResolution {
   const profile = profileForIntent(input.intent);
   const savedBySeat = new Map(input.savedBindings.map((binding) => [binding.seatId, binding]));
-  const savedComplete = input.savedBindings.length === councilSeatIds.length
-    && councilSeatIds.every((seatId) => savedBySeat.has(seatId));
+  const savedComplete = councilSeatIds.every((seatId) => savedBySeat.has(seatId));
 
   const catalog = input.catalog.list();
   const assignments = councilSeatIds.map((seatId) => {

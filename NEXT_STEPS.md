@@ -150,3 +150,25 @@ The consolidated architecture direction is now recorded in `docs/intelligence-or
 W3/W4 remain isolated from production routing/runtime activation. The Engineering Council adapter currently delegates to CouncilService; it is not yet the full collaborative engineering workbench. The December 4 Stage Zero audit is a historical snapshot and should not be used as current implementation status.
 
 The 2026-12-04 `COE_PROVIDER_RELIABILITY_AUDIT.md` is a historical audit with remediation notes in sections 11–12; its original recommendation predates the current W3/W4 work. Use the current collaboration roadmap and source tree for the active implementation plan.
+
+## CoE direction locked — 2026-12-28
+
+The active implementation plan is the updated [CoE Collaboration and Scope Roadmap](docs/intelligence-orchestration/COE_COLLABORATION_AND_SCOPE_ROADMAP.md). These clarifications supersede older sequencing or wording in this historical operational notes file:
+
+- **Current system:** one CoE instance, three deliberative seats (Architect, Contrarian, Catalyst), and the Judge seat. Federation is a later endgame for collaboration between separate CoE instances; it is not the current milestone.
+- **Judge:** the user-facing and seat-facing supervisory layer. It governs interaction, pauses/resumes deliberation, decides what is relevant to surface, and presents the result. The visible seat debate is intentional; the user should not have to participate in unfiltered seat-to-seat conversational traffic.
+- **Seat identity:** Architect, Contrarian, and Catalyst are cognitive orientations, not exclusive functions. All three seats independently examine the same complete problem. No seat owns a domain or is prohibited from solving another seat’s apparent specialty.
+- **Dynamic profiles:** preserve task-specific profiles and evolving assignments as capabilities, methods, and attention lenses that any seat can adopt dynamically. They are not fixed seat assignments. Do not delete or hard-bind them as a simplification.
+- **Research:** preserve the existing distinct seat-associated Wikipedia, Reddit, and Semantic Scholar retrieval adapters. Do not replace them with a generic single-source path; future expansion can add more dynamic retrieval/tool selection.
+- **Sequence:** contextual/conversational Blackboard and Judge integration first; parallel code workspace second. Both modes should share the Blackboard substrate and cross-reference artifacts. Coding was intentionally deferred until the conversational/contextual foundation and Judge integration were ready to support it.
+- **Immediate milestone:** Blackboard-Centric Enforcement inside one CoE instance. Converge CouncilLoop and other collaboration paths on the canonical RunStore-backed Blackboard while preserving visible debate, private working context, provenance, and inspectable audit history.
+- **Not in scope yet:** federation runtime, cross-instance bridge protocol, or a multi-CoE network.
+
+No implementation changes are implied by this planning update. Preserve existing working-tree changes and research/profile subsystems while implementing in small verified steps.
+
+## Immediate CoE execution plan � 2026-12-28
+
+Use [CouncilLoop-to-Canonical-Blackboard Convergence](docs/intelligence-orchestration/COUNCILLOOP_BLACKBOARD_CONVERGENCE_PLAN.md) as the tactical plan for Blackboard-Centric Enforcement. Phase 1 baseline inspection is underway; do not modify source until the current in-flight working-tree changes have been mapped and the shared-state contract is defined. Preserve all existing work, dynamic seat profiles, and research adapters. No commits or pushes are authorized by this plan.
+
+
+Phase 1 of the CouncilLoop Blackboard convergence plan is complete. The field-by-field state mapping, visibility findings, test baseline, and recommended first vertical slice are recorded in [CouncilLoop-to-Canonical-Blackboard Convergence](docs/intelligence-orchestration/COUNCILLOOP_BLACKBOARD_CONVERGENCE_PLAN.md). The Phase 2 contract is [CouncilLoop Shared-State Contract](docs/intelligence-orchestration/COUNCILLOOP_BLACKBOARD_SHARED_STATE_CONTRACT.md). No source implementation has started.

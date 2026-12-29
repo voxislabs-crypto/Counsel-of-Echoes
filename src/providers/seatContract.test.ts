@@ -103,6 +103,13 @@ test("saved bindings stay three seats when includeVoxis is set", async () => {
       ["claude", "live"],
       ["grok", "live"]
     ]);
+    const withJudge = createBoundProviders(runtime, registry, [
+      { seatId: "gpt", providerId: "openai", modelId: "gpt-test" },
+      { seatId: "claude", providerId: "anthropic", modelId: "claude-test" },
+      { seatId: "grok", providerId: "xai", modelId: "grok-test" },
+      { seatId: "judge", providerId: "openai", modelId: "gpt-test" }
+    ]);
+    assert.deepEqual(withJudge.map((provider) => provider.agentId), ["gpt", "claude", "grok"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

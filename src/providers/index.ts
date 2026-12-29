@@ -41,7 +41,7 @@ export type RuntimeConfig = {
 
 export function readRuntimeConfig(): RuntimeConfig {
   return {
-    port: Number(process.env.PORT ?? 3000),
+    port: Number(process.env.PORT ?? 5000),
     providerMode: readProviderMode(process.env.COE_PROVIDER_MODE),
     includeVoxis: process.env.COE_INCLUDE_VOXIS === "true",
     ollamaUrl: process.env.OLLAMA_URL ?? "http://localhost:11434",
@@ -109,12 +109,14 @@ export function createBoundProviders(
   registry: ProviderRegistry,
   bindings: SeatBinding[]
 ): CouncilProvider[] {
-  const expectedSeats = ["gpt", "claude", "grok"];
-  if (bindings.length !== expectedSeats.length || expectedSeats.some((seatId) => !bindings.some((item) => item.seatId === seatId))) {
+  const expectedSeats = ["gpt", "claude", "grok"] as const;
+  const voting = bindings.filter((binding): binding is SeatBinding & { seatId: (typeof expectedSeats)[number] } =>
+    binding.seatId === "gpt" || binding.seatId === "claude" || binding.seatId === "grok");
+  if (voting.length !== expectedSeats.length || expectedSeats.some((seatId) => !voting.some((item) => item.seatId === seatId))) {
     throw new Error("Assign a configured provider and model to each of the three Council seats before starting a run.");
   }
 
-  const providers = bindings.map((binding) => {
+  const providers = voting.map((binding) => {
     const provider = registry.get(binding.providerId, config);
     if (!provider.enabled) throw new Error(`${binding.providerId} is disabled but assigned to ${binding.seatId}.`);
     if (binding.providerId === "ollama") {

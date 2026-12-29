@@ -9,6 +9,7 @@ import { RunStore } from "../store/runStore.js";
 import { MockProvider } from "../providers/mockProvider.js";
 import type { CouncilProvider } from "../providers/types.js";
 import { EngineeringCollaborationService } from "./engineeringCollaboration.js";
+import { RunStoreBlackboardAdapter } from "./collaborationBlackboard.js";
 import { ImprovementRegistry } from "./improvementRegistry.js";
 import type { EngineeringScopeContract } from "./collaborationSchemas.js";
 
@@ -121,6 +122,16 @@ test("three seats independently review the same immutable snapshot and persist a
     assert.equal(run.events.filter((event) => event.type === "collaboration.finding.recorded").length, 3);
     assert.equal(run.events.filter((event) => event.type === "collaboration.challenge.recorded").length, 3);
     assert.equal(run.events.filter((event) => event.type === "collaboration.rebuttal.recorded").length, 3);
+    assert.equal(run.events.filter((event) => event.type === "collaboration.negotiation.thread.opened").length, 3);
+    assert.equal(run.events.filter((event) => event.type === "collaboration.negotiation.action.applied").length, 3);
+    assert.equal(run.events.filter((event) => event.type === "collaboration.work.queued").length, 3);
+    assert.equal(run.events.filter((event) => event.type === "collaboration.work.started").length, 3);
+    assert.equal(run.events.filter((event) => event.type === "collaboration.work.completed").length, 3);
+    const board = new RunStoreBlackboardAdapter(store);
+    const snapshot = await board.readSnapshot({ runId: result.runId });
+    assert.equal(snapshot.negotiationThreads.length, 3);
+    assert.ok(snapshot.negotiationThreads.every((thread) => thread.status === "unresolved"));
+    assert.equal(snapshot.queuedWorkItems.length, 0);
     assert.equal(run.events.some((event) => event.type === "collaboration.completed"), true);
     assert.equal(run.events.some((event) => event.type === "collaboration.revision.created"), false);
   } finally {

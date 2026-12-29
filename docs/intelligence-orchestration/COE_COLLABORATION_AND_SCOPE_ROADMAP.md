@@ -223,3 +223,124 @@ The first contract increment is present in `src/intelligence/collaborationFabric
 Private seat notes, the `issue-negotiation` protocol, and the reactive work queue now run in process. See fabric doc section 13 for the file map. A chamber run opts in with `workspace: true` and otherwise keeps the existing proposal, critique, and synthesis loop. `runPlanningSession` is the orchestration example: parallel tool-using research, private drafts, a shared release, scheduled critiques, then synthesis. Dissent is appended and claim-level `resolutionTrace` stays on the synthesis. `confidenceBand` is still the claim score. `POST /api/orchestration/plans` is mock-only and reports `forgeAuthority: "none"`.
 
 Verification on this tree: `npx tsc -p tsconfig.json --noEmit` exited 0, and the serial suite passed 488 tests with 0 failures. `EngineeringCollaborationService` still writes its own collaboration events and is not on the new queue. The planning session does not enqueue the scheduler's `evaluate_evidence` wakes. There is no GUI, no broker, and no live planning route. No commit or push was made. `eval:mock` was not run.
+
+
+## Engineering negotiation integration (2026-12-28)
+
+The internal `EngineeringCollaborationService` now uses the in-process collaboration fabric for challenge-response work. Each peer challenge opens a versioned `issue-negotiation` thread in `engineering_council` mode. The reactive scheduler creates a responder work item, the RunStore-backed work queue leases it to the contribution owner, and the provider's rebuttal is committed through a protocol-validated action. RunStore remains authoritative; the Blackboard is rebuilt from its event history. Accepted rebuttals resolve their threads. Partial acceptance, evidence-backed rejection, and unresolved responses remain unresolved rather than being promoted to consensus.
+
+This increment does not yet make every engineering stage reactive: independent review and challenge generation remain direct bounded provider stages. It does not add a new HTTP/UI route, activate W4 globally, enable brokers/cloud scheduling, or change Forge permissions. Candidate patches remain unapplied and test execution remains separately authorized. The global operational event journal in `COE_OPERATIONAL_EVENT_INTEGRATION_PLAN.md` is still design-only.
+
+Verification on 2026-12-28: TypeScript build passed; focused engineering collaboration, issue-negotiation, scheduler, and Blackboard tests passed 10/10. The engineering integration test verifies three negotiation threads and actions, three queued/leased/completed work items, and a rebuilt Blackboard with no active work remaining. The initial serial full-suite attempt was blocked when the system C: drive reached 0 MB free (`ENOSPC`). After disk space was restored, the TypeScript build and complete serial suite were rerun successfully: 557 tests passed, 0 failed, 0 cancelled, and 0 skipped. The application was also started from the built output and its local API/configuration endpoints were verified.
+
+
+## Blackboard-Centric Enforcement — clarified direction and updated next steps (2026-12-29)
+
+**Status:** Current priority for the existing single-instance CoE. This is not federation implementation.
+
+This section supersedes any earlier wording that treats the seats as functionally partitioned, treats conversation and engineering as permanently separate domains, or lists moving EngineeringCollaborationService onto the reactive queue as the next uncompleted action. The 2026-12-28 engineering negotiation integration already moved its challenge-response path onto the shared in-process collaboration fabric; independent review and challenge generation remain direct bounded provider stages.
+
+### 1. Current CoE topology
+
+CoE remains one Council instance with four seats:
+
+- **Architect, Contrarian, and Catalyst** are the three deliberative seats.
+- **Judge** is the fourth seat and is part of CoE's intended architecture, not a federation component or an optional replacement for a human/Voxis seat.
+
+The Judge is the user-facing and seat-facing supervisory layer. It mediates the interaction boundary between the user and the deliberative seats, observes their work, decides when to let deliberation continue or pause, determines what context or question should be presented, and communicates the coherent result. Users may watch the visible debate; the purpose of the Judge is not to hide deliberation, but to prevent the user from having to participate in or manually coordinate chaotic multi-model cross-talk.
+
+The Judge must be able to govern the transition between the two primary operating modes: conversation and code. Further submodes and workflow branches may develop under those two modes.
+
+### 2. Seat identity, orientation, and dynamic capabilities
+
+The three deliberative seats are general-purpose collaborators. They are not departments and must not be assigned exclusive functional territories.
+
+All three seats should independently work on the same objective, inspect the same relevant shared context and artifacts, and remain free to examine the whole problem. Their stable identities establish characteristic cognitive orientations or tendencies:
+
+- **Architect:** tends to emphasize structure, systems, dependencies, technical integrity, and architectural consequences.
+- **Contrarian:** tends to scrutinize assumptions, contradictions, risks, alternative interpretations, and failure modes.
+- **Catalyst:** tends to explore possibilities, unconventional approaches, synthesis, opportunities, and new directions.
+
+These are orientations, not job descriptions, permissions, or exclusive responsibilities. Any seat may propose an architecture, identify a critical defect, challenge a premise, research an unfamiliar domain, or originate a complete solution. Cross-orientation contributions and unexpected approaches are desired evidence of perspective diversity.
+
+The existing 3C architecture and its evolving task-specific profiles are not to be discarded. They represent an evolving library of capabilities, lenses, and possible operating dispositions. They must not be permanently assigned to one seat or interpreted as exclusive seat mandates. The intended direction is for a seat to be able to adopt or emphasize a capability when the task, evidence, or its own analysis indicates that capability is useful, while retaining responsibility for the whole problem.
+
+Design the distinction explicitly:
+- Stable seat identity/orientation describes characteristic tendencies.
+- Capability profiles describe available analytical approaches or skills that any seat may invoke.
+- A task scope describes the common problem all seats are investigating.
+- A temporary disposition describes a capability or emphasis a seat chooses or is asked to foreground for a stage, without restricting its broader reasoning.
+- Permissions and tool access remain separately governed; a capability profile does not grant authority.
+
+The Judge and orchestration layer may suggest or coordinate capability emphasis, but must not reduce a seat to a single task-specific function. Future model-to-seat or model-to-capability selection should be evaluated empirically against task outcomes, not assumed from model branding.
+
+### 3. Blackboard as the collaboration substrate
+
+All seat-to-seat collaboration must be mediated through the canonical Blackboard and its durable artifacts/events. Seats must not use private conversational backchannels or direct provider-to-provider exchanges as the collaboration mechanism.
+
+The three seats should receive the same initial objective and the same authorized shared context for a given work item. They independently develop first-pass positions, then publish attributed contributions, evidence, proposals, questions, challenges, rebuttals, and revisions to the Blackboard. Subsequent work is triggered from the shared state through durable work items and protocol-governed transitions.
+
+Visible debate remains a first-class experience. The Blackboard is not merely a transcript: it is the authoritative collaboration workspace/projection through which the seats discover, reference, challenge, and evolve each other's work. Private seat working context remains separate from shared artifacts and public presentation.
+
+RunStore remains the authoritative append-only event history. Blackboard remains a rebuildable projection. The Judge consumes the shared state and controls user interaction/presentation; it must not rely on an informal conversational relay as the source of truth.
+
+### 4. Conversation and code are parallel modes on a shared substrate
+
+The near-term development sequence is deliberately **conversation/context first, then code**. The recent Judge integration provides the supervisory interaction boundary needed to develop the coding experience properly; the coding workspace has only had preliminary skeletal design and is not yet a mature implementation.
+
+Conversation mode and code mode should operate as parallel, distinct workspaces over the same Blackboard collaboration substrate. They may be implemented as clearly partitioned sections/workspace types within one Blackboard, or as cooperating projections/adapters over the same durable event and artifact foundation. Do not prematurely require two independent sources of truth.
+
+The workspaces must be able to reference and influence each other. For example, a user may discuss a proposed code change while inspecting or manipulating the code artifact; a conversation decision may create a code work item; and code findings may return to the conversation workspace for discussion. The Judge governs mode transitions and keeps the user-facing interaction coherent.
+
+The code workspace must eventually support shared repository/artifact context, versioned files and diffs, proposals, patch review, test evidence, and explicitly authorized execution handoffs. Existing Forge and engineering collaboration components should be extended and integrated rather than replaced with a competing implementation.
+
+### 5. Preserve independent research capabilities
+
+Preserve the existing seat-associated research adapters and their intent. The current source mapping includes Wikipedia for the GPT/Architect seat, Semantic Scholar for Claude/Contrarian, and Reddit for Grok/Catalyst. These sources are independent retrieval capabilities associated with the seats, not proof that a seat is restricted to that source or domain.
+
+The longer-term direction is to let each seat request and use external information appropriate to its investigation, including sources beyond its initial adapter set. Retrieved information must retain source provenance and be treated as evidence/context rather than instruction authority. Do not overwrite the current adapters while implementing Blackboard enforcement.
+
+### 6. Updated implementation sequence
+
+1. **Canonical contract and terminology:** document stable seat identity/orientation separately from the reusable 3C capability/profile library, task scope, temporary dispositions, permissions, and provider/model binding. Inventory existing profile consumers before changing behavior.
+2. **Blackboard integration audit and convergence:** map every collaboration path across CouncilLoop, CouncilService, engineering collaboration, planning/orchestration, Judge, research, and Forge. Identify which paths already publish durable Blackboard artifacts and which still exchange transient context or direct provider outputs. Keep the visible debate experience while converging collaboration state on the canonical Blackboard.
+3. **Universal same-problem seat work:** ensure all three seats independently receive the same objective and authorized shared context, with independent-first analysis. Capability profiles may influence approach but cannot partition the problem or block cross-domain contributions.
+4. **Reactive collaboration coverage:** extend durable Blackboard work items and protocol-governed scheduling to the remaining collaboration stages, including independent review and challenge generation where appropriate. Preserve bounded concurrency, budgets, idempotency, leases, provenance, version checks, and explicit unresolved dissent.
+5. **Judge/Blackboard alignment:** ensure Judge decisions, observations, pauses, user questions, and public-facing synthesis are based on canonical Blackboard state and durable events. Keep private working notes and restricted orchestration state out of public presentation unless an authorized audit view explicitly exposes them.
+6. **Research capability preservation and expansion:** retain the current Wikipedia, Semantic Scholar, and Reddit adapters; define a common seat research/tool contract that allows additional appropriate sources without hard-coding a seat to one source or research domain.
+7. **Conversation-mode completion:** stabilize the contextual/conversational experience first, including shared context, visible deliberation, Judge mediation, Blackboard provenance, and user inspection of the paper trail.
+8. **Code-mode design and implementation:** after the conversation/context foundation is stable, design the parallel code workspace on the same Blackboard substrate and integrate repository artifacts, diffs, review, verification, and authorized Forge handoff.
+9. **Security and accountability:** enforce private workspace access at the API/service boundary; separate public deliberation, private seat context, internal orchestration state, and auditable event history. Ensure audit access is explicit and does not expose private working content by default.
+10. **Evaluation and live-model validation:** test same-problem coverage, perspective diversity, justified revision, research usefulness, unresolved dissent, Blackboard replay/rebuild, bypass prevention, latency, rate limits, and zero-cost provider constraints using the actual free live-model configuration.
+
+### 7. Explicit exclusions for this milestone
+
+- No federation runtime, inter-instance bridge, cross-Blackboard translation protocol, or network exchange between independent CoE deployments. Those belong to a later milestone after multiple independently operated CoE instances exist.
+- No permanent functional assignment of Architect, Contrarian, or Catalyst to separate problem components.
+- No removal or replacement of the evolving 3C capability/profile architecture without a separate audit and design decision.
+- No removal or overwrite of existing seat-associated research adapters.
+- No automatic Forge execution, patch application, promotion, or deployment merely because a seat or Judge recommends it; existing authorization boundaries remain in force.
+
+**Current milestone objective:** make one CoE instance a genuinely Blackboard-mediated, Judge-governed, three-perspective collaboration system, with conversation/context as the immediate focus and code as the next parallel workspace built on the same substrate.
+
+## Current alignment update — 2026-12-28
+
+**Status:** Direction locked; this update records planning intent and does not claim new implementation.
+
+- **Current system:** CoE is one Council instance with three deliberative seats and the Judge seat. Federation is a later endgame involving multiple independently running CoE instances and a future inter-instance bridge protocol. Do not describe the current Blackboard milestone as federation enforcement.
+- **Judge:** The Judge is the public/user-facing and seat-facing supervisory seat. It decides when to listen to the user, when to let deliberation continue, what to surface, and how to present the seats’ work coherently. The visible debate is intentional; the user is not expected to participate in its unfiltered conversational traffic.
+- **Seat identity:** Architect, Contrarian, and Catalyst are cognitive orientations, not job titles or functional partitions. All three seats receive the same objective and independently work on the whole problem. Their orientation influences approach and emphasis, not permission or exclusive responsibility.
+- **Dynamic profiles:** Existing task-specific profiles, dispositions, and evolving assignments are retained as a capability/lens pool. Any seat may dynamically adopt useful capabilities, combine them, or shift them as the task develops. Do not delete these profiles or bind them exclusively to a named seat as a cleanup shortcut.
+- **Research:** Preserve the existing seat-associated research adapters and their distinct retrieval character (Wikipedia, Reddit, Semantic Scholar). Do not replace them with one generic shared search path. Their current implementation is retrieval-adapter based; richer independent tool selection can be developed later.
+- **Sequence:** The immediate implementation priority is contextual/conversational CoE: Judge-mediated user interaction, all-seat shared problem context, visible deliberation, canonical Blackboard collaboration, private seat working context, and accountable event history. Code mode is the next major workspace, not the first one. It should operate in parallel with conversation on the same Blackboard substrate, with cross-linked artifacts and Judge-governed transitions.
+- **Blackboard-Centric Enforcement:** The audit found the RunStore-backed Blackboard and reactive negotiation infrastructure, a separate CouncilLoop-local projection, and engineering collaboration paths that are not yet universally Blackboard-mediated. The next implementation target is to converge these collaboration paths on the canonical Blackboard without removing visible debate or destabilizing existing working features.
+- **Not in scope yet:** Federation runtime, cross-instance bridge protocol, or a multi-CoE network.
+
+**Next concrete action:** Design and implement contextual/conversational Blackboard convergence, including the shared state contract between CouncilLoop and the RunStore-backed Blackboard. Keep the code workspace as the following workstream, and federation deferred. Preserve existing research adapters and seat capability profiles throughout; use narrow refactors with regression tests, not a broad rewrite.
+
+## Tactical implementation plan
+
+The active execution plan for the current Blackboard-Centric Enforcement milestone is [CouncilLoop-to-Canonical-Blackboard Convergence](COUNCILLOOP_BLACKBOARD_CONVERGENCE_PLAN.md). It defines the baseline audit, shared-state contract, vertical-slice migration, enforcement, security/recovery validation, and milestone exit criteria. This tactical plan does not change the deferred sequencing for code workspace or federation.
+
+
+The Phase 2 state/event/visibility contract is documented in [CouncilLoop Shared-State Contract](COUNCILLOOP_BLACKBOARD_SHARED_STATE_CONTRACT.md), linked from the tactical convergence plan. It specifies one RunStore event substrate with distinct mode-specific projections, rather than forcing conversational turns into engineering contribution schemas.

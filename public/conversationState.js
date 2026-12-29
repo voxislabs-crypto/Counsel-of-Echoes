@@ -9,7 +9,7 @@ export function initialConversationView() {
     orchestrations: [],
     pending: false,
     status: "idle",
-    statusText: "Ask the council something. The chamber stays closed until you ask for it.",
+    statusText: "Ask the counsil something. The chamber stays closed until you ask for it.",
     error: null,
     draft: ""
   };
@@ -30,7 +30,7 @@ export function reduceConversation(state, action) {
       return {
         ...state,
         status: "sending",
-        statusText: "Council is replying.",
+        statusText: "Counsil is replying.",
         error: null,
         draft: action.draft ?? state.draft
       };

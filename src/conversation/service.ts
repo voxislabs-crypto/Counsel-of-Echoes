@@ -175,13 +175,13 @@ export class ConversationService {
     return this.store.get(conversationId);
   }
 
-  async postMessage(conversationId: string, text: string, mode?: ProviderMode): Promise<TurnResult> {
+  async postMessage(conversationId: string, text: string, mode?: ProviderMode, onToken?: (token: string) => void): Promise<TurnResult> {
     const trimmed = text.trim();
     if (!trimmed || trimmed.length > 4000) {
       throw new Error("Message must be between 1 and 4000 characters.");
     }
 
-    return this.enqueue(conversationId, () => this.reply(conversationId, trimmed, mode));
+    return this.enqueue(conversationId, () => this.reply(conversationId, trimmed, mode, onToken));
   }
 
   watchRuns(source: RunEventSource): () => void {
@@ -197,7 +197,7 @@ export class ConversationService {
     await Promise.all([...this.tails.values()]);
   }
 
-  private async reply(conversationId: string, text: string, mode?: ProviderMode): Promise<TurnResult> {
+  private async reply(conversationId: string, text: string, mode?: ProviderMode, onToken?: (token: string) => void): Promise<TurnResult> {
     const existing = this.store.get(conversationId);
     if (!existing) throw new ConversationNotFound();
 
@@ -302,7 +302,7 @@ export class ConversationService {
     });
 
     try {
-      const prose = await this.complete(record, this.recentLimit, evidence);
+      const prose = await this.complete(record, this.recentLimit, evidence, onToken);
       if (!prose.trim()) throw new Error("malformed empty response");
       const extracted = extractRecommendation(prose);
       const suffix = offered
@@ -554,7 +554,7 @@ export class ConversationService {
     }
   }
 
-  private async complete(record: ConversationRecord, limit: number, bundle?: EvidenceBundle): Promise<string> {
+  private async complete(record: ConversationRecord, limit: number, bundle?: EvidenceBundle, onToken?: (token: string) => void): Promise<string> {
     const turns = this.modelTurns(record, limit);
     const materials: ContextMaterial[] = [];
     if (record.summary.trim()) {
@@ -601,17 +601,19 @@ export class ConversationService {
     });
     const system = `${CONVERSATION_SYSTEM}\n\n${renderContextPacket(packet)}`;
     try {
-      return await this.completer.complete({
-        system,
-        messages: turns
-      });
+      const input = { system, messages: turns };
+      if (onToken && this.completer.stream) return await this.completer.stream(input, onToken);
+      const content = await this.completer.complete(input);
+      if (onToken && content) onToken(content);
+      return content;
     } catch (error) {
       if (!isContextOverflow(error) || limit <= 4) throw error;
       const retryTurns = this.modelTurns(record, 4);
-      return this.completer.complete({
-        system,
-        messages: retryTurns
-      });
+      const input = { system, messages: retryTurns };
+      if (onToken && this.completer.stream) return await this.completer.stream(input, onToken);
+      const content = await this.completer.complete(input);
+      if (onToken && content) onToken(content);
+      return content;
     }
   }
 

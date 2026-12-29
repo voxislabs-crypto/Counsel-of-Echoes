@@ -7,6 +7,7 @@ import {
   readSecurityHeaders,
 } from "./security.js";
 import type { RunPresence } from "./runPresence.js";
+import { isPublicRunEvent } from "./runEventVisibility.js";
 
 type ClientState = {
   socket: WebSocket;
@@ -55,6 +56,7 @@ export function attachCouncilWebSocket(server: Server, store: RunStore, presence
 
             if (run) {
               for (const event of run.events) {
+                if (!isPublicRunEvent(event.type)) continue;
                 websocket.send(JSON.stringify(event));
               }
             }
@@ -82,7 +84,7 @@ export function attachCouncilWebSocket(server: Server, store: RunStore, presence
         client.subscribedRunId === event.runId &&
         client.socket.readyState === client.socket.OPEN
       ) {
-        client.socket.send(JSON.stringify(event));
+        if (isPublicRunEvent(event.type)) client.socket.send(JSON.stringify(event));
       }
     }
   });

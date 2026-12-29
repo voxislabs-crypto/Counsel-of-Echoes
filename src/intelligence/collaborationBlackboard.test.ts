@@ -78,6 +78,47 @@ const workItem = {
   expiresAt: null
 };
 
+
+test("Blackboard exposes a session timeline and folds the latest lifecycle state", async () => {
+  await withBlackboard(async (board, store) => {
+    const sessionId = "22345678-1234-4234-8234-123456789abc";
+    const base = {
+      sessionId,
+      occurredAt: at,
+      payload: {
+        schemaVersion: 1 as const,
+        personalityId: 25,
+        createdAt: at,
+        lastActivityAt: at,
+        absoluteExpiresAt: "2026-12-22T12:00:00.000Z",
+        expiredAt: null,
+        expiryReason: null
+      }
+    };
+    await store.appendSessionEvent({ ...base, type: "conversation.session.created" });
+    await store.appendSessionEvent({
+      ...base,
+      type: "conversation.session.activity",
+      occurredAt: "2026-12-21T12:10:00.000Z",
+      payload: { ...base.payload, lastActivityAt: "2026-12-21T12:10:00.000Z" }
+    });
+    await store.appendSessionEvent({
+      ...base,
+      type: "conversation.session.expired",
+      occurredAt: "2026-12-21T12:30:00.000Z",
+      payload: { ...base.payload, lastActivityAt: "2026-12-21T12:10:00.000Z", expiredAt: "2026-12-21T12:30:00.000Z", expiryReason: "idle_timeout" }
+    });
+    const snapshot = await board.readSessionSnapshot({ sessionId });
+    assert.equal(snapshot.status, "expired");
+    assert.equal(snapshot.personalityId, 25);
+    assert.equal(snapshot.expiryReason, "idle_timeout");
+    assert.equal(snapshot.lastActivityAt, "2026-12-21T12:10:00.000Z");
+    const timeline = await board.readSessionTimeline({ sessionId, afterSeq: 0 });
+    assert.equal(timeline.events.length, 2);
+    assert.deepEqual(timeline.events.map((event) => event.seq), [1, 2]);
+  });
+});
+
 test("Blackboard rebuilds its snapshot and thread/work projections from RunStore history", async () => {
   await withBlackboard(async (board, store) => {
     const run = store.createRun(request);
@@ -185,6 +226,107 @@ test("Blackboard append validates collaboration payloads and preserves RunStore 
   });
 });
 
+test("Council provider assignment events require one unique binding for each permanent seat and stay private in replay", async () => {
+  await withBlackboard(async (board, store) => {
+    const run = store.createRun(request);
+    const assignments = [
+      { seatId: "architect", providerId: "openrouter", modelId: "gpt-test" },
+      { seatId: "contrarian", providerId: "openrouter", modelId: "claude-test" },
+      { seatId: "catalyst", providerId: "openrouter", modelId: "grok-test" },
+      { seatId: "judge", providerId: "openrouter", modelId: "judge-test" }
+    ];
+    await store.appendEvent(run.runId, {
+      type: "collaboration.council.provider.assignments.recorded",
+      payload: { schemaVersion: 1, assignments, recordedAt: at }
+    });
+    await assert.rejects(() => store.appendEvent(run.runId, {
+      type: "collaboration.council.provider.assignments.recorded",
+      payload: {
+        schemaVersion: 1,
+        assignments: [...assignments.slice(0, 3), { ...assignments[3]!, seatId: "architect" }],
+        recordedAt: at
+      }
+    }));
+    const selectedBid = { seat: "model_a", move: "challenge", replyTo: "t2", urgency: 8, why: "Test the unsupported assumption." };
+    await store.appendEvent(run.runId, {
+      type: "collaboration.council.orchestration.bids.recorded",
+      payload: {
+        schemaVersion: 1,
+        batchId: run.runId + ":bids:1",
+        bids: [selectedBid],
+        logIndexes: [0],
+        recordedAt: at
+      }
+    });
+    await store.appendEvent(run.runId, {
+      type: "collaboration.council.orchestration.selection.recorded",
+      payload: {
+        schemaVersion: 1,
+        logIndex: 1,
+        bid: selectedBid,
+        reason: "Highest value challenge.",
+        protocolAssigned: false,
+        recordedAt: at
+      }
+    });
+    await assert.rejects(() => store.appendEvent(run.runId, {
+      type: "collaboration.council.orchestration.bids.recorded",
+      payload: {
+        schemaVersion: 1,
+        batchId: run.runId + ":invalid",
+        bids: [selectedBid],
+        logIndexes: [],
+        recordedAt: at
+      }
+    }));
+    const publicPage = await board.readEvents({ runId: run.runId, afterSeq: -1, limit: 20 });
+    assert.deepEqual(publicPage.events, []);
+    assert.equal(publicPage.cursor.seq, 2);
+  });
+});
+
+test("conversational workspace deterministically projects canonical public turns", async () => {
+  await withBlackboard(async (board, store) => {
+    const run = store.createRun(request);
+    for (const [turnId, actorId] of [["t1", "gpt"], ["t2", "claude"], ["t3", "grok"]] as const) {
+      await board.append({
+        runId: run.runId,
+        idempotencyKey: `turn:${turnId}`,
+        event: {
+          type: "collaboration.conversation.turn.recorded",
+          payload: {
+            schemaVersion: 1,
+            turnId,
+            actorId,
+            text: `${actorId} opening contribution.`,
+            stance: "Proceed with evidence.",
+            confidence: 72,
+            move: "opening",
+            replyTo: "question",
+            urgency: 7,
+            references: ["question"]
+          }
+        }
+      });
+    }
+    await board.appendDialogue({
+      runId: run.runId,
+      dialogue: { dialogueId: "a1", actorId: "user", text: "Consider this additional evidence.", afterTurnId: "t3" }
+    });
+    await board.appendDialogue({
+      runId: run.runId,
+      dialogue: { dialogueId: "a2", actorId: "judge", text: "I will carry that into the debate.", afterTurnId: "t3" }
+    });
+    const workspace = await board.readConversationalWorkspace({ runId: run.runId });
+    assert.equal(workspace.objective, request.question);
+    assert.equal(workspace.turns.length, 3);
+    assert.deepEqual(workspace.turns.map((turn) => turn.actorId), ["gpt", "claude", "grok"]);
+    assert.deepEqual(workspace.turns.map((turn) => turn.seq), [0, 1, 2]);
+    assert.deepEqual(workspace.dialogue.map((line) => [line.actorId, line.dialogueId]), [["user", "a1"], ["judge", "a2"]]);
+    assert.equal(workspace.cursor.seq, 4);
+  });
+});
+
 test("Blackboard rejects future snapshot cursors and runs without a collaboration scope", async () => {
   await withBlackboard(async (board, store) => {
     const run = store.createRun(request);
@@ -196,5 +338,72 @@ test("Blackboard rejects future snapshot cursors and runs without a collaboratio
     const noScopeRun = store.createRun(request);
     await assert.rejects(() => board.readSnapshot({ runId: noScopeRun.runId }));
     await assert.rejects(() => board.readSnapshot({ runId: "00000000-0000-4000-8000-000000000000" }));
+  });
+});
+
+
+test("private seat notes and Judge audit records stay out of public event replay", async () => {
+  await withBlackboard(async (board, store) => {
+    const run = store.createRun(request);
+    const now = new Date().toISOString();
+    await board.appendSeatPrivateNote({
+      runId: run.runId,
+      note: {
+        noteId: "seat_note_12345678",
+        scopeId,
+        seatId: "gpt",
+        kind: "scratch",
+        body: "Private structured working note.",
+        draft: null,
+        createdAt: now
+      }
+    });
+    await board.appendJudgePrivateNote({
+      runId: run.runId,
+      note: {
+        noteId: "judge_note_12345678",
+        scopeId,
+        kind: "observation",
+        body: "Judge-only supervisory observation.",
+        createdAt: now
+      }
+    });
+    await board.appendJudgeDecision({
+      runId: run.runId,
+      record: {
+        decision: {
+          action: "continue_deliberation",
+          reason: "The evidence review is incomplete.",
+          confidence: 0.8,
+          targetSeat: "model_a",
+          branchObjective: null,
+          workflow: null,
+          workflowObjective: null,
+          requiresUserConfirmation: true
+        },
+        source: "deliberation_observer",
+        recordedAt: now
+      }
+    });
+
+    const ownNotes = await board.readSeatPrivateNotes({
+      runId: run.runId,
+      seatId: "gpt",
+      requesterSeatId: "gpt"
+    });
+    assert.equal(ownNotes.length, 1);
+    assert.equal(ownNotes[0]?.body, "Private structured working note.");
+    await assert.rejects(() => board.readSeatPrivateNotes({
+      runId: run.runId,
+      seatId: "gpt",
+      requesterSeatId: "claude"
+    }), /only its own private notes/);
+
+    assert.equal((await board.readJudgePrivateNotes({ runId: run.runId, access: "judge_audit" })).length, 1);
+    assert.equal((await board.readJudgeDecisions({ runId: run.runId, access: "judge_audit" })).length, 1);
+
+    const publicPage = await board.readEvents({ runId: run.runId, afterSeq: -1, limit: 50 });
+    assert.deepEqual(publicPage.events, []);
+    assert.equal(publicPage.cursor.seq, 2);
   });
 });

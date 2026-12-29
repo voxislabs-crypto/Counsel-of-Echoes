@@ -24,6 +24,50 @@ import { attachCouncilWebSocket } from "./websocket.js";
 const savedCredential = "sk-saved-credential-test-only";
 const encryptionSecret = "test-encryption-key-material-32-bytes-minimum";
 
+test("Voxis session lifecycle ingress requires a bearer token and appends idempotently", async (context) => {
+  const harness = await createHarness(context);
+  const previous = process.env.COE_VOXIS_SESSION_EVENTS_TOKEN;
+  process.env.COE_VOXIS_SESSION_EVENTS_TOKEN = "fixture-session-token";
+  context.after(() => {
+    if (previous === undefined) delete process.env.COE_VOXIS_SESSION_EVENTS_TOKEN;
+    else process.env.COE_VOXIS_SESSION_EVENTS_TOKEN = previous;
+  });
+  const event = {
+    sessionId: "32345678-1234-4234-8234-123456789abc",
+    type: "conversation.session.created",
+    occurredAt: "2026-12-29T08:00:00.000Z",
+    payload: {
+      schemaVersion: 1,
+      personalityId: 25,
+      createdAt: "2026-12-29T08:00:00.000Z",
+      lastActivityAt: "2026-12-29T08:00:00.000Z",
+      absoluteExpiresAt: "2026-12-30T08:00:00.000Z",
+      expiredAt: null,
+      expiryReason: null
+    }
+  };
+  const body = { event, idempotencyKey: "session-created:323" };
+  const unauthorized = await request(harness, "/api/integrations/voxis/session-events", {
+    method: "POST", body, omitOrigin: true, csrf: false
+  });
+  assert.equal(unauthorized.status, 401);
+
+  const accepted = await request(harness, "/api/integrations/voxis/session-events", {
+    method: "POST", body, omitOrigin: true, csrf: false,
+    authorization: "Bearer fixture-session-token"
+  });
+  assert.equal(accepted.status, 202);
+  assert.equal((accepted.body as { duplicate: boolean }).duplicate, false);
+
+  const duplicate = await request(harness, "/api/integrations/voxis/session-events", {
+    method: "POST", body, omitOrigin: true, csrf: false,
+    authorization: "Bearer fixture-session-token"
+  });
+  assert.equal(duplicate.status, 200);
+  assert.equal((duplicate.body as { duplicate: boolean }).duplicate, true);
+  assert.equal(harness.store.readSessionEvents(event.sessionId)?.events.length, 1);
+});
+
 test("Blackboard HTTP routes expose replayable snapshots and bounded event pages", async (context) => {
   const harness = await createHarness(context);
   const run = harness.store.createRun({
@@ -38,13 +82,31 @@ test("Blackboard HTTP routes expose replayable snapshots and bounded event pages
     payload: { scopeId: "scope_http_12345678", reason: "Fixture scope." }
   });
 
+  await harness.store.appendEvent(run.runId, {
+    type: "collaboration.seat.private.recorded",
+    agentId: "gpt",
+    payload: { note: {
+      noteId: "http_private_note_12345678",
+      scopeId: "scope_http_12345678",
+      seatId: "gpt",
+      kind: "scratch",
+      body: "Must not appear in public event replay.",
+      draft: null,
+      createdAt: new Date().toISOString()
+    } }
+  });
+
   const snapshot = await request(harness, `/api/runs/${run.runId}/blackboard`);
   assert.equal(snapshot.status, 200);
   assert.equal((snapshot.body.snapshot as { scopeId: string }).scopeId, "scope_http_12345678");
 
   const events = await request(harness, `/api/runs/${run.runId}/blackboard/events?afterSeq=-1&limit=10`);
   assert.equal(events.status, 200);
-  assert.equal((events.body.events as unknown[]).length, 1);
+  assert.equal(JSON.stringify(events.body).includes("Must not appear in public"), false);
+  const rawRun = await request(harness, "/api/runs/" + run.runId);
+  assert.equal(rawRun.status, 200);
+  assert.equal((rawRun.body.events as unknown[]).length, 1);
+  assert.equal(JSON.stringify(rawRun.body).includes("Must not appear in public"), false);
 
   const invalid = await request(harness, `/api/runs/${run.runId}/blackboard/events?afterSeq=-2&limit=10`);
   assert.equal(invalid.status, 400);
@@ -83,23 +145,13 @@ test("planning route runs the mock blackboard session and refuses a live mode", 
   assert.equal((shared.body.workspace as { contributions: unknown[] }).contributions.length, 3);
   assert.equal((shared.body.workspace as { challenges: unknown[] }).challenges.length, 3);
 
-  const gpt = await request(harness, `/api/runs/${runId}/workspace/gpt`);
-  const claude = await request(harness, `/api/runs/${runId}/workspace/claude`);
-  const grok = await request(harness, `/api/runs/${runId}/workspace/grok`);
-  assert.equal(gpt.status, 200);
-  assert.equal(claude.status, 200);
-  assert.equal(grok.status, 200);
-  const gptPrivate = JSON.stringify(gpt.body.privateNotes);
-  const claudePrivate = JSON.stringify(claude.body.privateNotes);
-  const grokPrivate = JSON.stringify(grok.body.privateNotes);
-  assert.equal(gptPrivate.includes("private-draft:gpt"), true);
-  assert.equal(gptPrivate.includes("private-draft:claude"), false);
-  assert.equal(claudePrivate.includes("private-draft:claude"), true);
-  assert.equal(claudePrivate.includes("private-draft:gpt"), false);
-  assert.equal(grokPrivate.includes("private-draft:grok"), true);
-  assert.equal(grokPrivate.includes("private-draft:claude"), false);
-  const invalidSeat = await request(harness, `/api/runs/${runId}/workspace/voxis`);
-  assert.equal(invalidSeat.status, 400);
+  const gpt = await request(harness, "/api/runs/" + runId + "/workspace/gpt");
+  const claude = await request(harness, "/api/runs/" + runId + "/workspace/claude");
+  const grok = await request(harness, "/api/runs/" + runId + "/workspace/grok");
+  assert.equal(gpt.status, 403);
+  assert.equal(claude.status, 403);
+  assert.equal(grok.status, 403);
+  assert.match(gpt.body.message as string, /authenticated seat identity/);
 });
 
 test("provider test rejects caller endpoints before any request can receive saved credentials", async (context) => {
@@ -395,7 +447,7 @@ test("HTTP rejects duplicate and unexpected security header values", async (cont
 
 test("seat binding updates require the same Origin and CSRF checks", async (context) => {
   const harness = await createHarness(context);
-  const bindings = ["gpt", "claude", "grok"].map((seatId) => ({
+  const bindings = ["gpt", "claude", "grok", "judge"].map((seatId) => ({
     seatId,
     providerId: "openai",
     modelId: "fixture-model",
@@ -414,9 +466,149 @@ test("seat binding updates require the same Origin and CSRF checks", async (cont
     body: { bindings },
   });
   assert.equal(accepted.status, 200);
-  assert.equal(harness.seatBindings.getBindings().length, 3);
+  assert.equal(harness.seatBindings.getBindings().length, 4);
 });
 
+test("seat binding updates reject a missing or duplicate mandatory Judge", async (context) => {
+  const harness = await createHarness(context);
+  const threeSeats = ["gpt", "claude", "grok"].map((seatId) => ({ seatId, providerId: "openai", modelId: "fixture-model" }));
+  const missing = await request(harness, "/api/seats", { method: "PUT", body: { bindings: threeSeats } });
+  assert.equal(missing.status, 400);
+  const withJudge = [...threeSeats, { seatId: "judge", providerId: "openai", modelId: "fixture-model" }];
+  const duplicate = await request(harness, "/api/seats", { method: "PUT", body: { bindings: [...withJudge, { ...withJudge[3] }] } });
+  assert.equal(duplicate.status, 400);
+  assert.equal(harness.seatBindings.getBindings().length, 0);
+});
+
+test("seat binding save keeps a model that left the catalog and rejects a new unknown model", async (context) => {
+  const harness = await createHarness(context);
+  const kept = ["gpt", "claude", "grok", "judge"].map((seatId) => ({
+    seatId,
+    providerId: "openai",
+    modelId: "fixture-model",
+  }));
+  const saved = await request(harness, "/api/seats", { method: "PUT", body: { bindings: kept } });
+  assert.equal(saved.status, 200);
+
+  await harness.providerRegistry.updateModels("openai", ["replacement-model"]);
+  const moved = kept.map((binding) =>
+    binding.seatId === "gpt" ? binding : { ...binding, modelId: "replacement-model" },
+  );
+  const keptMissing = await request(harness, "/api/seats", { method: "PUT", body: { bindings: moved } });
+  assert.equal(keptMissing.status, 200);
+  assert.equal(
+    harness.seatBindings.getBindings().find((item) => item.seatId === "gpt")?.modelId,
+    "fixture-model",
+  );
+
+  const rejected = await request(harness, "/api/seats", {
+    method: "PUT",
+    body: {
+      bindings: moved.map((binding) =>
+        binding.seatId === "gpt" ? { ...binding, modelId: "not-in-catalog" } : binding,
+      ),
+    },
+  });
+  assert.equal(rejected.status, 400);
+  assert.match(String(rejected.body.message), /Architect/);
+  assert.equal(
+    harness.seatBindings.getBindings().find((item) => item.seatId === "gpt")?.modelId,
+    "fixture-model",
+  );
+});
+
+test("live seat binding save permits only explicit OpenRouter free-tier models", async (context) => {
+  const harness = await createHarness(context, { providerMode: "live" });
+  const models = [
+    "nvidia/nemotron-3.5-lightning:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+    "recursive/flint-v1.1:free",
+  ];
+  await harness.providerRegistry.save("openrouter", {
+    apiKey: savedCredential,
+    endpoint: harness.providerEndpoint,
+  });
+  await harness.providerRegistry.updateModels("openrouter", models);
+  const freeBindings = ["gpt", "claude", "grok", "judge"].map((seatId, index) => ({
+    seatId,
+    providerId: "openrouter",
+    modelId: models[index],
+  }));
+
+  const accepted = await request(harness, "/api/seats", {
+    method: "PUT",
+    body: { bindings: freeBindings },
+  });
+  assert.equal(accepted.status, 200);
+  assert.equal(harness.seatBindings.getBindings().length, 4);
+
+  const rejected = await request(harness, "/api/seats", {
+    method: "PUT",
+    body: {
+      bindings: freeBindings.map((binding) =>
+        binding.seatId === "gpt"
+          ? { ...binding, providerId: "openai", modelId: "fixture-model" }
+          : binding,
+      ),
+    },
+  });
+  assert.equal(rejected.status, 400);
+  assert.match(String(rejected.body.message), /only permits OpenRouter :free/);
+  assert.equal(
+    harness.seatBindings.getBindings().find((binding) => binding.seatId === "gpt")?.modelId,
+    models[0],
+  );
+});
+
+test("WebSocket replay and live delivery omit private Council events", async (context) => {
+  const harness = await createHarness(context);
+  const run = harness.store.createRun({
+    question: "Verify websocket private event filtering",
+    context: "",
+    research: false,
+    lens: "general",
+    mode: "mock"
+  });
+  await harness.store.appendEvent(run.runId, {
+    type: "collaboration.seat.private.recorded",
+    agentId: "gpt",
+    payload: { note: { noteId: "private_seat_ws_0001", scopeId: "scope_ws_private_0001", seatId: "gpt", kind: "scratch", body: "PRIVATE_SEAT_WS_SENTINEL", draft: null, createdAt: new Date().toISOString() } }
+  });
+  await harness.store.appendEvent(run.runId, {
+    type: "collaboration.council.judge.private.recorded",
+    payload: { note: { noteId: "private_judge_ws_0001", scopeId: "scope_ws_private_0001", kind: "observation", body: "PRIVATE_JUDGE_WS_SENTINEL", createdAt: new Date().toISOString() } }
+  });
+  await harness.store.appendEvent(run.runId, {
+    type: "collaboration.artifact.capture_failed",
+    payload: { scopeId: "scope_ws_public_12345678", reason: "Public event fixture." }
+  });
+  const socket = new WebSocket("ws://127.0.0.1:" + harness.port + "/ws", {
+    origin: "http://127.0.0.1:" + harness.port
+  });
+  await once(socket, "open");
+  const received: string[] = [];
+  socket.on("message", (raw) => received.push(raw.toString()));
+  socket.send(JSON.stringify({ type: "subscribe", runId: run.runId }));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(received.some((raw) => raw.includes("PRIVATE_SEAT_WS_SENTINEL")), false);
+  assert.equal(received.some((raw) => raw.includes("PRIVATE_JUDGE_WS_SENTINEL")), false);
+  assert.equal(received.some((raw) => raw.includes("scope_ws_public_12345678")), true);
+  await harness.store.appendEvent(run.runId, {
+    type: "collaboration.seat.private.recorded",
+    agentId: "claude",
+    payload: { note: { noteId: "private_seat_ws_0002", scopeId: "scope_ws_private_0001", seatId: "claude", kind: "scratch", body: "PRIVATE_LIVE_WS_SENTINEL", draft: null, createdAt: new Date().toISOString() } }
+  });
+  await harness.store.appendEvent(run.runId, {
+    type: "collaboration.artifact.capture_failed",
+    payload: { scopeId: "scope_ws_live_public_12345678", reason: "Live public event fixture." }
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(received.some((raw) => raw.includes("PRIVATE_LIVE_WS_SENTINEL")), false);
+  assert.equal(received.some((raw) => raw.includes("scope_ws_live_public_12345678")), true);
+  socket.close();
+  await once(socket, "close");
+});
 test("WebSocket upgrades require a trusted local Origin", async (context) => {
   const harness = await createHarness(context);
   const url = `ws://127.0.0.1:${harness.port}/ws`;
@@ -501,7 +693,7 @@ async function createHarness(
   const config = {
     ...runtime,
     ...configOverrides,
-    providerMode: "mock" as const,
+    providerMode: configOverrides.providerMode ?? "mock",
     includeVoxis: false,
     voxisContext: false,
   };
@@ -580,6 +772,7 @@ async function request(
     origin?: string;
     omitOrigin?: boolean;
     csrf?: boolean | string;
+    authorization?: string;
   } = {},
 ) {
   const host = options.host ?? `127.0.0.1:${harness.port}`;
@@ -589,6 +782,7 @@ async function request(
     headers["X-COE-CSRF"] =
       typeof options.csrf === "string" ? options.csrf : "1";
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
+  if (options.authorization) headers.Authorization = options.authorization;
   const url = new URL(pathname, harness.base);
   const result = await new Promise<{ status: number; raw: string }>(
     (resolve, reject) => {

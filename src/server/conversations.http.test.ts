@@ -134,7 +134,7 @@ test("conversation http create, reply, deliberate, and missing id", async () => 
     const savedSeats = await request(base, "/api/seats", {
       method: "PUT",
       body: {
-        bindings: ["gpt", "claude", "grok"].map((seatId) => ({
+        bindings: ["gpt", "claude", "grok", "judge"].map((seatId) => ({
           seatId,
           providerId: "openai",
           modelId: "test-model"
@@ -142,7 +142,7 @@ test("conversation http create, reply, deliberate, and missing id", async () => 
       }
     });
     assert.equal(savedSeats.status, 200);
-    assert.equal(seatBindings.getBindings().length, 3);
+    assert.equal(seatBindings.getBindings().length, 4);
 
     const created = await request(base, "/api/conversations", { method: "POST", body: {} });
     assert.equal(created.status, 201);

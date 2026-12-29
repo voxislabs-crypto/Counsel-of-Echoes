@@ -14,6 +14,7 @@ export type ConversationCompleter = {
   modelName: string;
   mode: ProviderMode;
   complete(input: ConversationCompletion): Promise<string>;
+  stream?(input: ConversationCompletion, onToken: (token: string) => void): Promise<string>;
 };
 
 type LiveTarget = {

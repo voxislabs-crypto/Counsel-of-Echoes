@@ -13,6 +13,15 @@ import {
   type ArtifactRevision,
   type CrossReviewRecord
 } from "./collaborationSchemas.js";
+import {
+  negotiationActionSchema,
+  negotiationThreadSchema,
+  type NegotiationThread,
+  type SeatWorkLease
+} from "./collaborationFabricContracts.js";
+import { RunStoreBlackboardAdapter } from "./collaborationBlackboard.js";
+import { ISSUE_PROTOCOL_ID, ISSUE_PROTOCOL_VERSION, IssueNegotiationProtocol } from "./issueNegotiation.js";
+import { BlackboardWorkQueue, EventReactiveScheduler } from "./reactiveScheduler.js";
 import { ImprovementRegistry } from "./improvementRegistry.js";
 
 const reviewResponseSchema = z.object({
@@ -263,33 +272,173 @@ export class EngineeringCollaborationService {
       }
       await this.store.appendEvent(runId, { type: "collaboration.loop.completed", payload: { scopeId: scope.scopeId, loopId: "peer_challenge", round: 1, completion: "completed" } });
       await this.store.appendEvent(runId, { type: "collaboration.loop.started", payload: { scopeId: scope.scopeId, loopId: "rebuttal", round: 1 } });
-      const rebuttalSettled = await Promise.allSettled(providers.map(async (provider) => {
-        checkAbort();
-        const received = challenges.filter((item) => contributions.find((entry) => entry.contributionId === item.targetContributionId)?.seatId === provider.agentId);
-        if (received.length === 0) return { provider, outputChars: 0, parsed: { rebuttals: [] } };
-        const raw = await provider.respond(buildRebuttalPrompt(scope, provider.agentId, received, findings, sharedArtifacts), signal);
-        if (raw.length > scope.budgets.maxOutputCharsPerCall) throw new Error("Rebuttal output exceeded the approved per-call character budget.");
-        return { provider, outputChars: raw.length, parsed: rebuttalResponseSchema.parse(parseJsonResponse(raw)) };
-      }));
-      if (rebuttalSettled.some((item) => item.status === "rejected")) throw new Error("Rebuttal loop incomplete: one or more seats failed.");
-      const rebuttalOutputChars = rebuttalSettled.reduce((total, item) => total + (item.status === "fulfilled" ? item.value.outputChars : 0), 0);
-      if (totalOutputChars + challengeOutputChars + rebuttalOutputChars > scope.budgets.maxTotalOutputChars) throw new Error("Council output exceeded the approved aggregate character budget during rebuttal.");
-      for (const result of rebuttalSettled) {
-        if (result.status !== "fulfilled") continue;
-        const { provider, parsed } = result.value;
-        const received = challenges.filter((item) => contributions.find((entry) => entry.contributionId === item.targetContributionId)?.seatId === provider.agentId);
-        const responseById = new Map(parsed.rebuttals.map((item) => [item.challengeId, item]));
-        if (parsed.rebuttals.some((item) => !received.some((challenge) => challenge.challengeId === item.challengeId))) throw new Error("Seat rebutted a challenge it did not receive.");
-        for (const challenge of received) {
-          const rebuttal = responseById.get(challenge.challengeId);
-          if (!rebuttal) throw new Error("A received peer challenge was not answered.");
-          const allowedEvidenceRefs = new Set([snapshot.manifest.snapshotId, ...findings.map((finding) => finding.findingId)]);
-          if (rebuttal.evidenceRefs.some((ref) => !allowedEvidenceRefs.has(ref))) throw new Error("Rebuttal cited evidence outside the captured collaboration record.");
-          challenge.disposition = rebuttal.disposition;
-          const rebuttalId = randomUUID();
-          challenge.rebuttalRefs = [rebuttalId];
-          await this.store.appendEvent(runId, { type: "collaboration.rebuttal.recorded", agentId: provider.agentId, payload: { rebuttalId, scopeId: scope.scopeId, challengeId: challenge.challengeId, seatId: provider.agentId, response: rebuttal.response, disposition: rebuttal.disposition, evidenceRefs: rebuttal.evidenceRefs } });
+
+      // Route every challenge response through the shared negotiation protocol and
+      // RunStore-backed work queue. The model still supplies the substantive rebuttal;
+      // the protocol validates who may respond and how the thread is resolved.
+      const board = new RunStoreBlackboardAdapter(this.store);
+      const queue = new BlackboardWorkQueue(board, this.store, runId);
+      const scheduler = new EventReactiveScheduler();
+      const protocol = new IssueNegotiationProtocol();
+      const threadByChallengeId = new Map<string, NegotiationThread>();
+      const challengeByThreadId = new Map<string, ChallengeRecord>();
+      for (const challenge of challenges) {
+        const target = contributions.find((item) => item.contributionId === challenge.targetContributionId);
+        if (!target) throw new Error("Negotiation thread has no target contribution.");
+        const subject = { kind: "challenge" as const, id: challenge.challengeId, revision: null };
+        const opening = protocol.canOpen({ modeId: "engineering_council", subject });
+        if (!opening.accepted) throw new Error(opening.reason);
+        const head = this.store.getRun(runId)?.events.at(-1)?.seq ?? -1;
+        const now = new Date().toISOString();
+        const thread = negotiationThreadSchema.parse({
+          schemaVersion: 1,
+          threadId: randomUUID(),
+          runId,
+          scopeId: scope.scopeId,
+          protocolId: ISSUE_PROTOCOL_ID,
+          protocolVersion: ISSUE_PROTOCOL_VERSION,
+          modeId: "engineering_council",
+          subject,
+          participantSeatIds: ["gpt", "claude", "grok"],
+          openedBySeatId: challenge.challengerSeatId,
+          responsibleSeatId: target.seatId,
+          expectedResponderSeatId: target.seatId,
+          status: "awaiting_response",
+          exchangeCount: 0,
+          maxExchanges: 4,
+          version: 0,
+          lastEventSeq: head + 1,
+          createdAt: now,
+          updatedAt: now
+        });
+        const opened = await this.store.appendEvent(runId, {
+          type: "collaboration.negotiation.thread.opened",
+          agentId: challenge.challengerSeatId,
+          payload: { thread }
+        });
+        const snapshotState = await board.readSnapshot({ runId });
+        const planned = await scheduler.planFromEvent({ runId, event: opened, snapshot: snapshotState });
+        if (planned.length !== 1 || planned[0]?.threadId !== thread.threadId) {
+          throw new Error("Negotiation scheduler did not create exactly one responder task for a challenge.");
         }
+        const queued = await queue.enqueue(planned);
+        if (queued.acceptedWorkItemIds.length !== 1) {
+          throw new Error("Negotiation responder task was not uniquely queued.");
+        }
+        threadByChallengeId.set(challenge.challengeId, thread);
+        challengeByThreadId.set(thread.threadId, challenge);
+      }
+
+      const leasesBySeat = new Map<string, SeatWorkLease[]>();
+      for (const provider of providers) {
+        const seatId = provider.agentId as "gpt" | "claude" | "grok";
+        const leases: SeatWorkLease[] = [];
+        while (true) {
+          checkAbort();
+          const lease = await queue.claimNext({
+            workerId: "engineering-collaboration",
+            eligibleSeatIds: [seatId],
+            now: new Date().toISOString(),
+            leaseDurationMs: 120_000
+          });
+          if (!lease) break;
+          leases.push(lease);
+        }
+        if (leases.length > 0) leasesBySeat.set(seatId, leases);
+      }
+      const allLeases = [...leasesBySeat.values()].flat();
+      const rebuttalSettled = await Promise.allSettled([...leasesBySeat.entries()].map(async ([seatId, leases]) => {
+        checkAbort();
+        const provider = providers.find((item) => item.agentId === seatId);
+        if (!provider) throw new Error(`Negotiation queue assigned work to unavailable seat ${seatId}.`);
+        const received = leases.map((lease) => lease.workItem.threadId ? challengeByThreadId.get(lease.workItem.threadId) : undefined)
+          .filter((item): item is ChallengeRecord => Boolean(item));
+        if (received.length !== leases.length) throw new Error(`Negotiation queue returned an unknown challenge for ${seatId}.`);
+        const raw = await provider.respond(buildRebuttalPrompt(scope, seatId, received, findings, sharedArtifacts), signal);
+        if (raw.length > scope.budgets.maxOutputCharsPerCall) throw new Error("Rebuttal output exceeded the approved per-call character budget.");
+        return { provider, leases, received, outputChars: raw.length, parsed: rebuttalResponseSchema.parse(parseJsonResponse(raw)) };
+      }));
+      if (rebuttalSettled.some((item) => item.status === "rejected")) {
+        const failures = rebuttalSettled.flatMap((item) => item.status === "rejected" ? [errorText(item.reason)] : []);
+        await Promise.allSettled(allLeases.map((lease) => queue.fail({ leaseId: lease.leaseId, reason: failures.join("; ").slice(0, 2000) || "Rebuttal stage failed.", retryable: false })));
+        throw new Error("Rebuttal loop incomplete: " + failures.join("; "));
+      }
+      const rebuttalOutputChars = rebuttalSettled.reduce((total, item) => total + (item.status === "fulfilled" ? item.value.outputChars : 0), 0);
+      if (totalOutputChars + challengeOutputChars + rebuttalOutputChars > scope.budgets.maxTotalOutputChars) {
+        await Promise.allSettled(allLeases.map((lease) => queue.fail({ leaseId: lease.leaseId, reason: "Aggregate output budget exceeded during rebuttal.", retryable: false })));
+        throw new Error("Council output exceeded the approved aggregate character budget during rebuttal.");
+      }
+      try {
+        for (const result of rebuttalSettled) {
+          if (result.status !== "fulfilled") continue;
+          const { provider, leases, received, parsed } = result.value;
+          const responseById = new Map(parsed.rebuttals.map((item) => [item.challengeId, item]));
+          if (parsed.rebuttals.length !== received.length || parsed.rebuttals.some((item) => !received.some((challenge) => challenge.challengeId === item.challengeId))) {
+            throw new Error("Seat rebuttal set did not exactly match its queued challenge work.");
+          }
+          for (let index = 0; index < received.length; index += 1) {
+            const challenge = received[index]!;
+            const rebuttal = responseById.get(challenge.challengeId);
+            if (!rebuttal) throw new Error("A received peer challenge was not answered.");
+            const allowedEvidenceRefs = new Set([snapshot.manifest.snapshotId, ...findings.map((finding) => finding.findingId)]);
+            if (rebuttal.evidenceRefs.some((ref) => !allowedEvidenceRefs.has(ref))) throw new Error("Rebuttal cited evidence outside the captured collaboration record.");
+            const thread = threadByChallengeId.get(challenge.challengeId);
+            if (!thread) throw new Error("Rebuttal has no protocol thread.");
+            const actionKind = rebuttal.disposition === "accepted"
+              ? "accept" as const
+              : rebuttal.disposition === "rejected_with_evidence"
+                ? "reject_with_evidence" as const
+                : "mark_unresolved" as const;
+            const head = this.store.getRun(runId)?.events.at(-1)?.seq ?? -1;
+            const createdAt = new Date().toISOString();
+            const action = negotiationActionSchema.parse({
+              schemaVersion: 1,
+              actionId: randomUUID(),
+              threadId: thread.threadId,
+              protocolId: ISSUE_PROTOCOL_ID,
+              protocolVersion: ISSUE_PROTOCOL_VERSION,
+              actorSeatId: provider.agentId,
+              kind: actionKind,
+              subject: thread.subject,
+              targetActionId: null,
+              body: rebuttal.response,
+              rationale: rebuttal.response,
+              evidenceRefs: rebuttal.evidenceRefs,
+              position: rebuttal.disposition === "accepted" ? "support" : "disagree",
+              confidence: challenge.confidence,
+              expectedThreadVersion: thread.version,
+              basedOnBoardSeq: thread.lastEventSeq,
+              createdAt
+            });
+            const transition = protocol.applyAction({ thread, action, currentBoardSeq: head + 1 });
+            if (!transition.accepted || !transition.nextThread) throw new Error(transition.reason);
+            const applied = await this.store.appendEvent(runId, {
+              type: "collaboration.negotiation.action.applied",
+              agentId: provider.agentId,
+              payload: { action, previousThreadVersion: thread.version, nextThread: transition.nextThread }
+            });
+            challenge.disposition = rebuttal.disposition;
+            const rebuttalId = randomUUID();
+            challenge.rebuttalRefs = [rebuttalId];
+            const recorded = await this.store.appendEvent(runId, {
+              type: "collaboration.rebuttal.recorded",
+              agentId: provider.agentId,
+              payload: {
+                rebuttalId, scopeId: scope.scopeId, challengeId: challenge.challengeId,
+                seatId: provider.agentId, response: rebuttal.response,
+                disposition: rebuttal.disposition, evidenceRefs: rebuttal.evidenceRefs
+              }
+            });
+            await queue.acknowledge({
+              leaseId: leases[index]!.leaseId,
+              resultEventIds: [applied.eventId, recorded.eventId],
+              acknowledgedAt: new Date().toISOString()
+            });
+          }
+        }
+      } catch (error) {
+        await Promise.allSettled(allLeases.map((lease) => queue.fail({ leaseId: lease.leaseId, reason: errorText(error).slice(0, 2000), retryable: false })));
+        throw error;
       }
       await this.store.appendEvent(runId, { type: "collaboration.loop.completed", payload: { scopeId: scope.scopeId, loopId: "rebuttal", round: 1, completion: "completed" } });
       let candidatePatch: CandidatePatch | null = null;

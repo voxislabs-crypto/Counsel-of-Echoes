@@ -6,14 +6,17 @@ import type { ProviderId } from "./registry.js";
 
 export const councilSeatIds = ["gpt", "claude", "grok"] as const satisfies readonly AgentId[];
 
+/** The Judge is a mandatory supervisory seat with a provider binding; it is not a voting seat. */
+export type AssignableSeatId = (typeof councilSeatIds)[number] | "judge";
+
 export type SeatBinding = {
-  seatId: (typeof councilSeatIds)[number];
+  seatId: AssignableSeatId;
   providerId: ProviderId;
   modelId: string;
 };
 
 export type SeatDescriptor = {
-  seatId: AgentId;
+  seatId: AssignableSeatId;
   role: string;
   competency: string[];
   modelBinding?: SeatBinding;
@@ -63,12 +66,21 @@ export class SeatBindingStore {
   }
 
   list(): SeatDescriptor[] {
-    return councilSeatIds.map((seatId) => ({
+    const voting = councilSeatIds.map((seatId) => ({
       seatId,
       role: agentProfiles[seatId].role,
       competency: seatCompetencies[seatId],
       modelBinding: this.bindings.find((binding) => binding.seatId === seatId)
     }));
+    return [
+      ...voting,
+      {
+        seatId: "judge",
+        role: "Supervisory and public-facing intelligence. Coordinates deliberation and recommends validated workflow transitions; never votes.",
+        competency: ["global_context", "human_mediation", "deliberation_orchestration", "workflow_selection", "handoff"],
+        modelBinding: this.bindings.find((binding) => binding.seatId === "judge")
+      }
+    ];
   }
 
   getBindings(): SeatBinding[] {
@@ -109,6 +121,8 @@ export class SeatBindingStore {
   }
 }
 
+const assignableSeatIds = new Set<string>([...councilSeatIds, "judge"]);
+
 const seatCompetencies: Record<(typeof councilSeatIds)[number], string[]> = {
   gpt: ["planning", "reasoning", "structured output"],
   claude: ["research", "evidence evaluation", "structured output"],
@@ -121,7 +135,7 @@ function parseBindings(value: unknown): SeatBinding[] {
   return value.map((item) => {
     if (!item || typeof item !== "object") throw new Error("Each seat binding must be an object.");
     const binding = item as Record<string, unknown>;
-    if (!councilSeatIds.includes(binding.seatId as (typeof councilSeatIds)[number])
+    if (!assignableSeatIds.has(String(binding.seatId))
       || !["openai", "anthropic", "xai", "groq", "nvidia", "openrouter", "cohere", "cloudflare", "ollama"].includes(String(binding.providerId))
       || typeof binding.modelId !== "string" || !binding.modelId.trim() || binding.modelId.length > 200) {
       throw new Error("A seat binding has an invalid seat, provider, or model.");

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, open, readdir, rename, rm, unlink } from "node:fs/promises";
+import { mkdtemp, open, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -128,7 +128,7 @@ test("a failed atomic replacement preserves the committed in-memory and disk sta
     const recovered = await restarted.readRun(run.runId);
     assert.equal(recovered?.events.length, 1);
     assert.equal(recovered?.events[0]?.eventId, first.eventId);
-    assert.deepEqual((await readdir(directory)).sort(), [`${run.runId}.json`]);
+    assert.deepEqual((await readdir(directory)).filter((name) => name.endsWith(".json")).sort(), [`${run.runId}.json`]);
   }, persistence);
 });
 
@@ -176,6 +176,27 @@ test("concurrent appends serialize sequence assignment and enforce expected-head
   });
 });
 
+test("initialize restores the persisted run inventory and ignores malformed records", async () => {
+  await withStore(async ({ directory, store }) => {
+    const first = store.createRun(request);
+    const second = store.createRun({ ...request, question: "A second persisted question" });
+    await store.appendEvent(first.runId, eventFor("persisted"));
+    await store.appendEvent(second.runId, eventFor("second-persisted"));
+
+    const malformedId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    await writeFile(path.join(directory, `${malformedId}.json`), "{not-json", "utf8");
+
+    const restarted = new RunStore(directory);
+    await restarted.initialize();
+    const runs = restarted.listRuns();
+
+    assert.equal(runs.length, 2);
+    assert.deepEqual(new Set(runs.map((run) => run.runId)), new Set([first.runId, second.runId]));
+    assert.equal(runs.find((run) => run.runId === first.runId)?.events.length, 1);
+    assert.equal(await restarted.readRun(malformedId), undefined);
+  });
+});
+
 test("event replay pages are exclusive, ordered, and report the durable head", async () => {
   await withStore(async ({ store }) => {
     const run = store.createRun(request);
@@ -193,6 +214,73 @@ test("event replay pages are exclusive, ordered, and report the durable head", a
     assert.deepEqual(secondPage?.events.map((event) => event.seq), [2, 3, 4]);
     assert.equal(secondPage?.hasMore, false);
     assert.equal(secondPage?.nextAfterSeq, 4);
+  });
+});
+
+
+test("RunStore persists session lifecycle events independently with replay and idempotency", async () => {
+  await withStore(async ({ directory, store }) => {
+    const sessionId = "12345678-1234-4234-8234-123456789abc";
+    const created = {
+      sessionId,
+      type: "conversation.session.created" as const,
+      occurredAt: "2026-12-29T08:00:00.000Z",
+      payload: {
+        schemaVersion: 1 as const,
+        personalityId: 25,
+        createdAt: "2026-12-29T08:00:00.000Z",
+        lastActivityAt: "2026-12-29T08:00:00.000Z",
+        absoluteExpiresAt: "2026-12-30T08:00:00.000Z",
+        expiredAt: null,
+        expiryReason: null
+      }
+    };
+    const first = await store.appendSessionEventWithReceipt(created, { idempotencyKey: "session-created:123" });
+    assert.equal(first.duplicate, false);
+    const duplicate = await store.appendSessionEventWithReceipt(created, { idempotencyKey: "session-created:123" });
+    assert.equal(duplicate.duplicate, true);
+    assert.equal(duplicate.event.eventId, first.event.eventId);
+
+    const expired = await store.appendSessionEvent({
+      ...created,
+      type: "conversation.session.expired",
+      occurredAt: "2026-12-29T08:30:00.000Z",
+      payload: {
+        ...created.payload,
+        lastActivityAt: "2026-12-29T08:00:00.000Z",
+        expiredAt: "2026-12-29T08:30:00.000Z",
+        expiryReason: "idle_timeout"
+      }
+    }, { idempotencyKey: "session-expired:123" });
+    assert.equal(expired.seq, 1);
+
+    const restarted = new RunStore(directory);
+    await restarted.initialize();
+    const page = restarted.readSessionEvents(sessionId, -1, 1);
+    assert.deepEqual(page?.events.map((event) => event.type), ["conversation.session.created"]);
+    assert.equal(page?.hasMore, true);
+    const next = restarted.readSessionEvents(sessionId, page?.nextAfterSeq ?? -1, 10);
+    assert.deepEqual(next?.events.map((event) => event.type), ["conversation.session.expired"]);
+    assert.equal(next?.headSeq, 1);
+  });
+});
+
+test("RunStore rejects malformed session lifecycle payloads", async () => {
+  await withStore(async ({ store }) => {
+    await assert.rejects(() => store.appendSessionEvent({
+      sessionId: "12345678-1234-4234-8234-123456789abc",
+      type: "conversation.session.expired",
+      occurredAt: "2026-12-29T08:30:00.000Z",
+      payload: {
+        schemaVersion: 1,
+        personalityId: 25,
+        createdAt: "2026-12-29T08:00:00.000Z",
+        lastActivityAt: "2026-12-29T08:00:00.000Z",
+        absoluteExpiresAt: "2026-12-30T08:00:00.000Z",
+        expiredAt: null,
+        expiryReason: null
+      }
+    }));
   });
 });
 

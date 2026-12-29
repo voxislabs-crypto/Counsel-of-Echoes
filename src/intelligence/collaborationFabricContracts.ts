@@ -298,6 +298,65 @@ export interface CollaborationBlackboard {
   append(input: CollaborationAppendRequest): Promise<CollaborationAppendReceipt>;
 }
 
+export type ConversationalTurnInput = {
+  turnId: string;
+  actorId: "gpt" | "claude" | "grok" | "user";
+  text: string;
+  stance: string;
+  confidence: number;
+  move: "opening" | "extend" | "branch" | "challenge" | "concede" | "ask_user" | "pass";
+  replyTo: string;
+  urgency: number | null;
+  references: string[];
+};
+
+export type ConversationalTurnRecord = ConversationalTurnInput & { eventId: string; seq: number };
+
+export type ConversationalCouncilWorkspace = {
+  schemaVersion: 1;
+  runId: string;
+  cursor: CollaborationBoardCursor;
+  objective: string;
+  status: string;
+  turns: ConversationalTurnRecord[];
+  dialogue: ConversationalDialogueRecord[];
+};
+
+export type ConversationalDialogueInput = {
+  dialogueId: string;
+  actorId: "user" | "judge";
+  text: string;
+  afterTurnId: string;
+};
+
+export type ConversationalDialogueRecord = ConversationalDialogueInput & { eventId: string; seq: number };
+
+export type JudgeDecisionRecordInput = {
+  decision: import("../councilLoop/judgeDecision.js").JudgeDecision;
+  source: "deliberation_observer" | "user_aside";
+  recordedAt?: string;
+};
+
+export type JudgePrivateNoteInput = {
+  noteId: string;
+  scopeId: string;
+  kind: "observation";
+  body: string;
+  createdAt: string;
+};
+
+export interface ConversationalBlackboard {
+  appendTurn(input: { runId: string; turn: ConversationalTurnInput }): Promise<CollaborationAppendReceipt>;
+  appendDialogue(input: { runId: string; dialogue: ConversationalDialogueInput }): Promise<CollaborationAppendReceipt>;
+  readConversationalWorkspace(input: { runId: string }): Promise<ConversationalCouncilWorkspace>;
+  appendJudgeDecision(input: { runId: string; record: JudgeDecisionRecordInput }): Promise<CollaborationAppendReceipt>;
+  appendSeatPrivateNote(input: { runId: string; note: import("./collaborationSchemas.js").SeatPrivateNote }): Promise<CollaborationAppendReceipt>;
+  appendJudgePrivateNote(input: { runId: string; note: JudgePrivateNoteInput }): Promise<CollaborationAppendReceipt>;
+  readSeatPrivateNotes(input: { runId: string; seatId: (typeof councilSeatIds)[number]; requesterSeatId: (typeof councilSeatIds)[number] }): Promise<import("./collaborationSchemas.js").SeatPrivateNote[]>;
+  readJudgePrivateNotes(input: { runId: string; access: "judge_audit" }): Promise<JudgePrivateNoteInput[]>;
+  readJudgeDecisions(input: { runId: string; access: "judge_audit" }): Promise<JudgeDecisionRecordInput[]>;
+}
+
 export interface CollaborationNotificationPort {
   publish(notice: CollaborationWakeNotice): Promise<void>;
   subscribe(listener: (notice: CollaborationWakeNotice) => void): () => void;

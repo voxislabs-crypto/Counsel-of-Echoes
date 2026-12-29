@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import {
   councilEventSchema,
@@ -36,6 +36,33 @@ export type RunEventPage = {
   nextAfterSeq: number | null;
 };
 
+export type SessionLifecycleEventType = "conversation.session.created" | "conversation.session.activity" | "conversation.session.expired";
+
+export type SessionLifecycleEventInput = {
+  sessionId: string;
+  type: SessionLifecycleEventType;
+  occurredAt: string;
+  payload: {
+    schemaVersion: 1;
+    personalityId: number;
+    createdAt: string;
+    lastActivityAt: string;
+    absoluteExpiresAt: string;
+    expiredAt: string | null;
+    expiryReason: "idle_timeout" | "absolute_lifetime" | null;
+  };
+};
+
+export type SessionLifecycleEventRecord = SessionLifecycleEventInput & {
+  eventId: string;
+  seq: number;
+};
+
+export type SessionLifecycleEventReceipt = {
+  event: SessionLifecycleEventRecord;
+  duplicate: boolean;
+};
+
 const filePersistence: RunStorePersistence = {
   async writeAndSync(filePath, content) {
     const file = await open(filePath, "wx", 0o600);
@@ -52,9 +79,13 @@ const filePersistence: RunStorePersistence = {
 
 type Mutation<T> = () => Promise<T>;
 
+type SessionEventJournalRecord = { sessionId: string; events: SessionLifecycleEventRecord[]; idempotency: Record<string, string> };
+
 export class RunStore {
   private readonly runs = new Map<string, RunRecord>();
+  private readonly sessionEvents = new Map<string, SessionEventJournalRecord>();
   private readonly listeners = new Set<(event: CouncilEvent) => void>();
+  private readonly sessionListeners = new Set<(event: SessionLifecycleEventRecord) => void>();
   private readonly mutationQueues = new Map<string, Promise<void>>();
   private readonly baseDir: string;
 
@@ -67,6 +98,42 @@ export class RunStore {
 
   async initialize(): Promise<void> {
     await mkdir(this.baseDir, { recursive: true });
+    const entries = await readdir(this.baseDir, { withFileTypes: true });
+    const records = entries
+      .filter((entry) => entry.isFile() && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/i.test(entry.name))
+      .sort((left, right) => left.name.localeCompare(right.name));
+
+    for (const entry of records) {
+      const runId = entry.name.slice(0, -5);
+      if (this.runs.has(runId)) continue;
+      try {
+        const content = await readFile(path.join(this.baseDir, entry.name), "utf8");
+        const parsed: unknown = JSON.parse(content);
+        if (!isRunRecord(parsed, runId)) {
+          process.emitWarning(`Ignoring invalid persisted Council run record: ${entry.name}`);
+          continue;
+        }
+        this.runs.set(runId, parsed);
+      } catch {
+        process.emitWarning(`Ignoring unreadable persisted Council run record: ${entry.name}`);
+      }
+    }
+
+    const sessionDir = path.join(this.baseDir, "session-events");
+    await mkdir(sessionDir, { recursive: true });
+    const sessionEntries = await readdir(sessionDir, { withFileTypes: true });
+    for (const entry of sessionEntries.filter((item) => item.isFile() && /^[0-9a-f-]{36}\.json$/i.test(item.name))) {
+      try {
+        const parsed = JSON.parse(await readFile(path.join(sessionDir, entry.name), "utf8")) as SessionEventJournalRecord;
+        if (!isSessionJournal(parsed, entry.name.slice(0, -5))) {
+          process.emitWarning(`Ignoring invalid persisted session event journal: ${entry.name}`);
+          continue;
+        }
+        this.sessionEvents.set(parsed.sessionId, parsed);
+      } catch {
+        process.emitWarning(`Ignoring unreadable session event journal: ${entry.name}`);
+      }
+    }
   }
 
   createRun(
@@ -136,6 +203,112 @@ export class RunStore {
       hasMore: available.length > events.length,
       nextAfterSeq: events.at(-1)?.seq ?? null
     };
+  }
+
+  async appendSessionEventWithReceipt(
+    input: SessionLifecycleEventInput,
+    options: { idempotencyKey?: string } = {}
+  ): Promise<SessionLifecycleEventReceipt> {
+    validateSessionEventInput(input);
+    const idempotencyKey = normalizeIdempotencyKey(options.idempotencyKey);
+    return this.enqueueMutation(`session:${input.sessionId}`, async () => {
+      const current = this.sessionEvents.get(input.sessionId) ?? {
+        sessionId: input.sessionId,
+        events: [],
+        idempotency: {}
+      };
+      const digest = createHash("sha256").update(canonicalJson({
+        type: input.type,
+        occurredAt: input.occurredAt,
+        payload: input.payload
+      })).digest("hex");
+      if (idempotencyKey) {
+        const existingDigest = current.idempotency[idempotencyKey];
+        if (existingDigest) {
+          if (existingDigest !== digest) throw new Error("Session event idempotency key was reused with different content.");
+          const existing = current.events.find((event) => event.type === input.type &&
+            event.occurredAt === input.occurredAt &&
+            createHash("sha256").update(canonicalJson({ type: event.type, occurredAt: event.occurredAt, payload: event.payload })).digest("hex") === digest);
+          if (!existing) throw new Error("Session event idempotency receipt references a missing event.");
+          return { event: existing, duplicate: true };
+        }
+      }
+      const lastEvent = current.events.at(-1);
+      if (!lastEvent && input.type !== "conversation.session.created") {
+        throw new Error("A session journal must begin with conversation.session.created.");
+      }
+      if (lastEvent?.type === "conversation.session.expired") {
+        throw new Error("An expired session cannot accept additional lifecycle events.");
+      }
+      if (lastEvent && input.type === "conversation.session.created") {
+        throw new Error("A session journal can contain only one creation event.");
+      }
+
+      const event: SessionLifecycleEventRecord = {
+        ...input,
+        eventId: randomUUID(),
+        seq: current.events.length
+      };
+      const next: SessionEventJournalRecord = {
+        sessionId: current.sessionId,
+        events: [...current.events, event],
+        idempotency: {
+          ...current.idempotency,
+          ...(idempotencyKey ? { [idempotencyKey]: digest } : {})
+        }
+      };
+      const directory = path.join(this.baseDir, "session-events");
+      await mkdir(directory, { recursive: true });
+      const target = path.join(directory, `${input.sessionId}.json`);
+      const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
+      let replaced = false;
+      try {
+        await this.persistence.writeAndSync(temporary, JSON.stringify(next, null, 2));
+        await this.persistence.replace(temporary, target);
+        replaced = true;
+      } catch (error) {
+        throw new Error(`Session ${input.sessionId} event could not be persisted.`, { cause: error });
+      } finally {
+        if (!replaced) {
+          try { await this.persistence.remove(temporary); } catch { /* no temporary file remains */ }
+        }
+      }
+      this.sessionEvents.set(input.sessionId, next);
+      for (const listener of [...this.sessionListeners]) {
+        try { listener(event); } catch { process.emitWarning("A session event subscriber threw after commit."); }
+      }
+      return { event, duplicate: false };
+    });
+  }
+
+  async appendSessionEvent(input: SessionLifecycleEventInput, options: { idempotencyKey?: string } = {}): Promise<SessionLifecycleEventRecord> {
+    return (await this.appendSessionEventWithReceipt(input, options)).event;
+  }
+
+  readSessionEvents(sessionId: string, afterSeq = -1, limit = 100): {
+    events: SessionLifecycleEventRecord[];
+    headSeq: number;
+    hasMore: boolean;
+    nextAfterSeq: number | null;
+  } | undefined {
+    if (!isUuid(sessionId)) return undefined;
+    if (!Number.isInteger(afterSeq) || afterSeq < -1) throw new Error("Session event cursor must be an integer greater than or equal to -1.");
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new Error("Session event page size must be between 1 and 1000.");
+    const record = this.sessionEvents.get(sessionId);
+    if (!record) return { events: [], headSeq: -1, hasMore: false, nextAfterSeq: null };
+    const available = record.events.filter((event) => event.seq > afterSeq);
+    const events = available.slice(0, limit);
+    return {
+      events,
+      headSeq: record.events.at(-1)?.seq ?? -1,
+      hasMore: available.length > events.length,
+      nextAfterSeq: events.at(-1)?.seq ?? null
+    };
+  }
+
+  subscribeSessionEvents(listener: (event: SessionLifecycleEventRecord) => void): () => void {
+    this.sessionListeners.add(listener);
+    return () => this.sessionListeners.delete(listener);
   }
 
   listRuns(): RunRecord[] {
@@ -346,6 +519,55 @@ function normalizeIdempotencyKey(value: string | undefined): string | undefined 
     throw new Error("Idempotency key must be 1-200 safe characters.");
   }
   return key;
+}
+
+function validateSessionEventInput(input: SessionLifecycleEventInput): void {
+  if (!isUuid(input.sessionId)) throw new Error("Session lifecycle event requires a UUID sessionId.");
+  if (input.type !== "conversation.session.created" && input.type !== "conversation.session.activity" && input.type !== "conversation.session.expired") {
+    throw new Error("Unsupported session lifecycle event type.");
+  }
+  if (!Number.isInteger(input.payload?.personalityId) || input.payload.personalityId <= 0) {
+    throw new Error("Session lifecycle event requires a positive personalityId.");
+  }
+  for (const [label, value] of [
+    ["occurredAt", input.occurredAt],
+    ["createdAt", input.payload.createdAt],
+    ["lastActivityAt", input.payload.lastActivityAt],
+    ["absoluteExpiresAt", input.payload.absoluteExpiresAt]
+  ] as const) {
+    if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) {
+      throw new Error(`Session lifecycle event ${label} must be a valid timestamp.`);
+    }
+  }
+  if (input.type !== "conversation.session.expired" &&
+      (input.payload.expiredAt !== null || input.payload.expiryReason !== null)) {
+    throw new Error("Session creation event cannot contain expiry details.");
+  }
+  if (input.type === "conversation.session.expired" &&
+      (!input.payload.expiredAt || !Number.isFinite(Date.parse(input.payload.expiredAt)) ||
+       (input.payload.expiryReason !== "idle_timeout" && input.payload.expiryReason !== "absolute_lifetime"))) {
+    throw new Error("Session expiry event requires a valid expiry time and reason.");
+  }
+}
+
+function isSessionJournal(value: unknown, sessionId: string): value is SessionEventJournalRecord {
+  if (!isUuid(sessionId) || !value || typeof value !== "object") return false;
+  const record = value as Partial<SessionEventJournalRecord>;
+  if (record.sessionId !== sessionId || !Array.isArray(record.events) ||
+      !record.idempotency || typeof record.idempotency !== "object" || Array.isArray(record.idempotency)) return false;
+  try {
+    for (const [index, event] of record.events.entries()) {
+      validateSessionEventInput(event);
+      if (event.sessionId !== sessionId || event.seq !== index ||
+          typeof event.eventId !== "string" || !event.eventId.trim()) return false;
+      if ((index === 0 && event.type !== "conversation.session.created") ||
+          (index > 0 && event.type === "conversation.session.created") ||
+          (index > 0 && record.events[index - 1]?.type === "conversation.session.expired")) return false;
+    }
+    return Object.values(record.idempotency).every((digest) => typeof digest === "string" && /^[a-f0-9]{64}$/i.test(digest));
+  } catch {
+    return false;
+  }
 }
 
 function isUuid(value: string): boolean {

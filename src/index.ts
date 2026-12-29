@@ -10,7 +10,7 @@ import { EvalStore } from "./evals/store.js";
 import { EvalService } from "./evals/service.js";
 import { ConversationStore } from "./conversation/store.js";
 import { ConversationService } from "./conversation/service.js";
-import { createConversationCompleter } from "./providers/conversationComplete.js";
+import { createRegistryConversationCompleter } from "./providers/registryConversation.js";
 import { forgeBridgeFromEnv } from "./forge/bridge.js";
 import { ProviderRegistry } from "./providers/registry.js";
 import { SeatBindingStore } from "./providers/seatBindings.js";
@@ -48,7 +48,7 @@ async function main() {
   const conversations = new ConversationService(
     conversationStore,
     council,
-    createConversationCompleter(config),
+    createRegistryConversationCompleter(config, providerRegistry, seatBindings.getBindings()),
     store,
     {
       forge,
@@ -64,7 +64,7 @@ async function main() {
     }
   );
   conversations.watchRuns(store);
-  const app = createApp({ council, store, config, evals, conversations, providerRegistry, seatBindings, improvements, blackboard });
+  const app = createApp({ council, store, config, evals, conversations, providerRegistry, seatBindings, improvements, blackboard, conversationalBlackboard: blackboard });
   const server = http.createServer(app);
 
   const presence = new RunPresence({

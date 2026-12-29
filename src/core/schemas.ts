@@ -146,6 +146,18 @@ export const councilEventTypeSchema = z.enum([
   "voxis.context",
   "voxis.write",
   "advisory.input",
+  "council.loop.started",
+  "council.loop.checkpoint",
+  "council.loop.recovered",
+  "council.loop.seat.delta",
+  "council.loop.turn.recorded",
+  "council.loop.dialogue.recorded",
+  "council.loop.seat.completed",
+  "council.loop.seat.failed",
+  "council.loop.user.interjected",
+  "council.loop.judge.decision",
+  "council.loop.completed",
+  "council.loop.failed",
   ...collaborationEventTypeSchema.options
 ]);
 

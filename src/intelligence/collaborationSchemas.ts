@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { judgeDecisionSchema } from "../councilLoop/judgeDecision.js";
 import {
   collaborationModeSchema,
   negotiationActionSchema,
@@ -251,6 +252,14 @@ export const seatPrivateNoteSchema = z.object({
   createdAt: z.string().datetime()
 }).strict();
 
+export const judgePrivateNoteSchema = z.object({
+  noteId: id,
+  scopeId: id,
+  kind: z.literal("observation"),
+  body: shortText,
+  createdAt: z.string().datetime()
+}).strict();
+
 export const boardEvidenceSchema = z.object({
   evidenceId: id,
   scopeId: id,
@@ -384,7 +393,109 @@ export const collaborationEventPayloadSchemas = {
     evidence: shortText,
     dissentIds: z.array(id).max(24)
   }).strict(),
+  "collaboration.council.orchestration.bids.recorded": z.object({
+    schemaVersion: z.literal(1),
+    batchId: z.string().trim().min(1).max(160),
+    bids: z.array(z.object({
+      seat: z.enum(["model_a", "model_b", "model_c"]),
+      move: z.enum(["extend", "branch", "challenge", "concede", "ask_user", "pass"]),
+      replyTo: z.string().trim().min(1).max(100),
+      urgency: z.number().min(0).max(10),
+      why: z.string().trim().min(1).max(1000)
+    }).strict()).max(3),
+    logIndexes: z.array(z.number().int().nonnegative()).max(3),
+    recordedAt: z.string().datetime()
+  }).strict().superRefine((event, context) => {
+    if (event.bids.length !== event.logIndexes.length) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["logIndexes"], message: "Every bid must have one matching log index." });
+    }
+    if (new Set(event.logIndexes).size !== event.logIndexes.length) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["logIndexes"], message: "Bid log indexes must be unique." });
+    }
+  }),
+  "collaboration.council.orchestration.selection.recorded": z.object({
+    schemaVersion: z.literal(1),
+    logIndex: z.number().int().nonnegative(),
+    bid: z.object({
+      seat: z.enum(["model_a", "model_b", "model_c"]),
+      move: z.enum(["extend", "branch", "challenge", "concede", "ask_user", "pass"]),
+      replyTo: z.string().trim().min(1).max(100),
+      urgency: z.number().min(0).max(10),
+      why: z.string().trim().min(1).max(1000)
+    }).strict(),
+    reason: z.string().trim().min(1).max(2000),
+    protocolAssigned: z.boolean(),
+    recordedAt: z.string().datetime()
+  }).strict(),
+  "collaboration.council.provider.call.recorded": z.object({
+    schemaVersion: z.literal(1),
+    callId: z.string().trim().min(8).max(160),
+    seatId: z.enum(["architect", "contrarian", "catalyst", "judge"]),
+    providerId: z.string().trim().min(1).max(120),
+    modelId: z.string().trim().min(1).max(200),
+    status: z.enum(["started", "completed", "failed", "interrupted"]),
+    attempt: z.number().int().positive(),
+    retryOfCallId: z.string().trim().min(8).max(160).nullable(),
+    startedAt: z.string().datetime(),
+    finishedAt: z.string().datetime().nullable(),
+    durationMs: z.number().int().nonnegative().nullable(),
+    outputChars: z.number().int().nonnegative().nullable(),
+    errorName: z.string().trim().min(1).max(120).nullable(),
+    errorCode: z.string().trim().min(1).max(120).nullable()
+  }).strict().superRefine((event, context) => {
+    const terminal = event.status !== "started";
+    if (terminal !== (event.finishedAt !== null && event.durationMs !== null)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["finishedAt"], message: "Only terminal provider-call events require finish time and duration." });
+    }
+    if (event.status === "completed" && event.outputChars === null) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["outputChars"], message: "Completed provider calls require output length." });
+    }
+    if ((event.status === "failed" || event.status === "interrupted") !== (event.errorName !== null)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["errorName"], message: "Failed or interrupted calls require an error name." });
+    }
+  }),
+  "collaboration.council.provider.assignments.recorded": z.object({
+    schemaVersion: z.literal(1),
+    assignments: z.array(z.object({
+      seatId: z.enum(["architect", "contrarian", "catalyst", "judge"]),
+      providerId: z.string().trim().min(1).max(120),
+      modelId: z.string().trim().min(1).max(200)
+    }).strict()).length(4).superRefine((assignments, context) => {
+      for (const seatId of ["architect", "contrarian", "catalyst", "judge"] as const) {
+        if (assignments.filter((item) => item.seatId === seatId).length !== 1) {
+          context.addIssue({ code: z.ZodIssueCode.custom, message: "Exactly one provider assignment is required for each Council seat." });
+        }
+      }
+    }),
+    recordedAt: z.string().datetime()
+  }).strict(),
+  "collaboration.council.judge.private.recorded": z.object({ note: judgePrivateNoteSchema }).strict(),
+  "collaboration.council.judge.decision.recorded": z.object({
+    schemaVersion: z.literal(1),
+    decision: judgeDecisionSchema,
+    source: z.enum(["deliberation_observer", "user_aside"]),
+    recordedAt: z.string().datetime()
+  }).strict(),
   "collaboration.seat.private.recorded": z.object({ note: seatPrivateNoteSchema }).strict(),
+  "collaboration.conversation.turn.recorded": z.object({
+    schemaVersion: z.literal(1),
+    turnId: z.string().trim().min(1).max(80),
+    actorId: z.enum(["gpt", "claude", "grok", "user"]),
+    text: shortText,
+    stance: z.string().trim().max(500),
+    confidence: z.number().min(0).max(100),
+    move: z.enum(["opening", "extend", "branch", "challenge", "concede", "ask_user", "pass"]),
+    replyTo: z.string().trim().min(1).max(120),
+    urgency: z.number().min(0).max(10).nullable(),
+    references: z.array(z.string().trim().min(1).max(160)).max(30)
+  }).strict(),
+  "collaboration.conversation.dialogue.recorded": z.object({
+    schemaVersion: z.literal(1),
+    dialogueId: z.string().trim().min(1).max(80),
+    actorId: z.enum(["user", "judge"]),
+    text: shortText,
+    afterTurnId: z.string().trim().min(1).max(120)
+  }).strict(),
   "collaboration.evidence.recorded": z.object({ item: boardEvidenceSchema }).strict(),
   "collaboration.dissent.recorded": z.object({ dissent: dissentRecordSchema }).strict()
 } satisfies Record<string, z.ZodTypeAny>;
@@ -402,6 +513,7 @@ export type ArtifactFinding = z.infer<typeof artifactFindingSchema>;
 export type CollaborationContribution = z.infer<typeof collaborationContributionSchema>;
 export type ChallengeRecord = z.infer<typeof challengeRecordSchema>;
 export type SeatPrivateNote = z.infer<typeof seatPrivateNoteSchema>;
+export type JudgePrivateNote = z.infer<typeof judgePrivateNoteSchema>;
 export type SeatPrivateDraft = z.infer<typeof seatPrivateDraftSchema>;
 export type BoardEvidence = z.infer<typeof boardEvidenceSchema>;
 export type DissentRecord = z.infer<typeof dissentRecordSchema>;

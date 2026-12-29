@@ -21,7 +21,7 @@ The project ships with a mock runtime so it works immediately, plus optional liv
 - Critique-weighted synthesis with explicit claim resolution traces
 - Mock providers for the three reasoning seats: GPT, Claude, and Ara (chaos gremlin mediator). Voxis is a context supplier, not a council seat. `COE_INCLUDE_VOXIS` does not add a participant.
 - Live provider hooks for OpenAI, Anthropic, xAI, Groq, NVIDIA NIM, and OpenRouter
-- Round-table frontend with proposal seats, event trace, and verdict panel
+- Council frontend with three seats, a chamber, a shared blackboard, activity, and settings where the provider side panel and the Seats tab share the same assignments
 - Persistent conversations that answer in one model and start a chamber run only when asked or confirmed
 - Ara persona: sarcastic mediator who cuts through bullshit, calls out analysis paralysis, and keeps the council moving toward decisions
 
@@ -35,13 +35,13 @@ npm run dev
 
 `npm install` configures the repository's `.githooks` pre-commit guard through `npm run prepare`. Run the same check independently with `npm run security:check-staged`, or scan a pushed commit range with `npm run security:check-range -- <base> <head>`. `git commit --no-verify` can bypass the local hook, but pull requests and relevant pushes run the same validation in GitHub Actions. The repository's branch protection rules must require the `staged-secret-guard` job to make that CI check mandatory.
 
-Then open `http://localhost:3000`.
+Then open `http://localhost:5000`.
 
 The default mode is `mock`, so the app runs without API keys.
 
 ## Provider APIs and LLM Seats
 
-Open **Settings → Provider APIs** to configure OpenAI, Anthropic, xAI, Groq, NVIDIA NIM, OpenRouter, and an Ollama endpoint, test connectivity, and discover models. Save endpoint and credential changes before testing; a connection test uses only the saved provider endpoint and saved credential. **Settings → LLM Seats** assigns a provider and model independently to the Architect, Contrarian, and Catalyst seats. These are stable conversational identities, not fixed capability boundaries; active assignments can vary independently. A normal chamber run uses these saved assignments; selecting Mock or Ollama in the chamber remains an explicit legacy-mode override. Run records include a credential-free snapshot of the provider, model, and endpoint used by each seat.
+Open **Settings → Providers**. The table lists each provider. Its side panel configures the endpoint and credential, tests the saved connection, and discovers models. Save endpoint and credential changes before testing; a connection test uses only the saved provider endpoint and saved credential. That same panel can attach the open provider and one discovered model to Architect, Contrarian, or Catalyst. **Settings → Seats** edits those same three assignments. Both write `PUT /api/seats`, which stores all three seats together. Attaching one seat from the provider panel keeps the other two as they are. A seat can keep a model that has dropped out of the provider's latest catalog. Choosing a different model still requires one that provider has discovered. These seats are stable conversational identities, not fixed capability boundaries; active assignments can vary independently. A normal chamber run uses these saved assignments; selecting Mock or Ollama in the chamber remains an explicit legacy-mode override. Run records include a credential-free snapshot of the provider, model, and endpoint used by each seat.
 
 Provider credentials are encrypted with AES-256-GCM in `data/providers/registry.json`; seat assignments are stored separately in `data/settings/seat-bindings.json`. Seat assignments use the same temporary-file replacement, and the in-memory assignments change only after that replacement succeeds. These persistence directories and `.env` files are ignored by Git. Before saving API keys, set `COE_CREDENTIAL_ENCRYPTION_KEY` to at least 32 bytes of random material and keep it outside the repository. For example, generate a value with `openssl rand -base64 32` and put it in your server environment. Losing this value makes saved credentials unreadable.
 
@@ -111,6 +111,16 @@ An explicit request such as "ask Forge to audit the repository" is the only conv
 
 The chamber form still starts a full run on its own. The conversation view can open a linked run in that chamber.
 
+## Council loop
+
+The Council tab runs a separate, bounded deliberation through CouncilLoop. **Run council loop** sends the question to Architect (model_a), Contrarian (model_b), and Catalyst (model_c). Each seat opens privately, then bids for the floor. The current moderator remains deterministic: it selects the next seat from bids, urgency, recency, and repeat-move penalties. The Judge is a separate, non-voting provider assignment; it observes the debate and can temporarily pause the three seats to answer the user. The Judge's conversational prompt receives the objective, Blackboard, full debate transcript, pending bids, prior observations, and Judge-user dialogue history.
+
+CouncilLoop runs are persisted through RunStore lifecycle events and checkpoints. User interruptions are checkpointed before the Judge provider request begins. The Judge's response and any structured handoff note are projected back into the loop Blackboard before the seats resume. Provider/model assignments are captured in the run start event and recovery snapshot without credentials. The Judge aside currently has a 45-second silence release and a three-exchange cap. The debate has a 12-turn hard cap, including the three openings. Recovery restores the latest checkpoint as a paused session; it does not resume an in-flight provider request.
+
+Important current boundary: the CouncilLoop Blackboard is still a loop-local projection persisted in its snapshots; it is not yet unified with the formal RunStore-backed collaboration Blackboard. The Judge can now emit validated, durable control recommendations (continue, redirect a branch, request a registered workflow, ask the user, or conclude). Branch and workflow recommendations are non-executing and require independent confirmation. The Judge can recommend a next speaker from the current bids; the deterministic moderator validates that recommendation against eligible bids and remains the fallback. The Judge can also pause for user input or propose a branch/workflow. It does not activate the Dynamic Adapter or Forge. Initial conversational/coding classification remains in the deterministic router, and the coding lane currently reports that its workspace is not built. Forge is not invoked by this route. A normal **Send** still uses the separate conversation service.
+
+The internal `EngineeringCollaborationService` now routes challenge responses through the shared `issue-negotiation` protocol, RunStore-backed Blackboard projection, reactive scheduler, and work queue. Each challenge opens a versioned thread, schedules its target seat, and records the provider's response as a protocol-validated action. This integration is covered by focused tests, but it does not add a new HTTP/UI route or Forge authority. Independent review and challenge generation remain bounded provider stages; patch construction and cross-review retain their separate authorization checks.
+
 ## The Three Seats
 
 The council is composed of three reasoning seats. Voxis is not a fourth participant. It can supply context to an Ollama round, and `COE_INCLUDE_VOXIS` does not change the seat count. The sidecar stays behind `VOXIS_CONTEXT` and `VOXIS_URL`.
@@ -119,7 +129,7 @@ The council is composed of three reasoning seats. Voxis is not a fourth particip
 2. **Contrarian** — Critical analysis, evidence scrutiny, and challenging assumptions.
 3. **Catalyst** — Creative disruption, experimentation, and unconventional approaches.
 
-These are stable conversational identities, not provider names or fixed capability boundaries. Provider/model assignments are interchangeable, and active work roles are separate from seat identity. A seat can take on research, engineering, review, negotiation, or another assignment without changing its name. Catalyst retains the council's direct, irreverent counterweight to over-explaining and circular debate; that conversational style does not restrict its active role.
+These are stable conversational identities, not provider names or fixed capability boundaries. Provider and model assignments are interchangeable. Edit them from **Settings → Providers** or **Settings → Seats**; both save the same three seats. Active work roles stay separate from seat identity. A seat can take on research, engineering, review, negotiation, or another assignment without changing its name. Catalyst retains the council's direct, irreverent counterweight to over-explaining and circular debate; that conversational style does not restrict its active role.
 
 ### Future direction: federation
 
@@ -184,12 +194,13 @@ npm run eval:mock
 Or through the API:
 
 ```bash
-curl -X POST http://localhost:3000/api/evals -H 'Content-Type: application/json' -d '{"mode":"mock"}'
+curl -X POST http://localhost:5000/api/evals -H 'Content-Type: application/json' -d '{"mode":"mock"}'
 ```
 
 ## Next Steps
 
-- The judge is a council seat, with a heuristic fallback. The verdict panel shows the resolution trace, and a stored run can be replayed.
+- The operational event integration design is recorded in [COE_OPERATIONAL_EVENT_INTEGRATION_PLAN.md](docs/intelligence-orchestration/COE_OPERATIONAL_EVENT_INTEGRATION_PLAN.md). The current WebSocket remains run-scoped; the global operational feed is not implemented yet.
+- The formal claim-resolution Judge in src/core/judge.ts remains separate from the new non-voting conversational Judge in src/councilLoop/. Their responsibilities and names still need final consolidation. The verdict panel shows the resolution trace, and a stored run can be replayed.
 - Seat cards mark who is speaking and who is being challenged. Verdict speech stays off until its checkbox is checked.
 - File reading for code review still waits. Persona render variants that keep the canonical claim set are still open. See `NEXT_STEPS.md`.
 - The Voxis dual-regulator plan stays in Voxis. This repo does not implement it. See `NEXT_STEPS.md`, "Voxis dual-regulator boundary."
