@@ -95,3 +95,18 @@ A draft may contain both:
 The compile policy supplies the permitted capability vocabulary, routing-target ceiling, task/phase/resource limits, concurrency ceiling, and task budgets. These are ceilings for validating a proposal, not grants of runtime authority. In particular, allowing the `forge` routing label does not authorize Forge invocation or any repository/workspace side effect. Those still require the existing independently approved engineering scope and Forge authorization path.
 
 The compiler is deterministic and provider-independent. It does not call an LLM, persist a graph, approve a plan, schedule a task, or invoke an executor. A later Council/Judge adapter can produce candidate drafts, but it must pass them through this compiler and then obtain explicit user approval before the event-backed graph store accepts the plan.
+
+## Council planning adapter
+
+`src/intelligence/projectExecutionGraphPlanner.ts` adds two entry points:
+
+- `proposeProjectExecutionGraph` consumes an already completed three-seat planning run.
+- `runProjectExecutionGraphPlanningSession` runs the existing `runPlanningSession` flow first, then compiles the structured graph draft in the same call.
+
+The adapter requires a completed workspace-backed chamber lifecycle, exactly the three permanent seats' proposals and peer critiques, and a Judge synthesis. It supplies those attributed outputs, including disagreement and uncertainty, to a selected planner provider for one structured-draft call. That provider's seat, provider ID, model ID, and endpoint must match the immutable provider snapshot recorded for the source planning run.
+
+Planner output is parsed as one bounded JSON object and validated against the draft schema. Markdown commentary, malformed JSON, unknown fields, invalid references, unsupported capabilities/targets, or policy violations fail closed. The resulting draft is compiled deterministically and the result is either a graph proposal or a set of blocking clarifications.
+
+This adapter deliberately does not append graph events. It does not persist or approve the proposal, schedule tasks, invoke Forge, or mutate artifacts. It returns the source planning run ID, planning event count, planner identity, and a canonical draft hash so the caller can present the proposal for explicit user review. Durable proposal persistence, approval UI/route, and subsequent graph-store activation are the next integration slice.
+
+The structured planner also receives a bounded projection of the public shared Blackboard: attributed contributions, findings, peer challenges, evidence, dissent, resolution trace, and confidence. Private seat notes and Judge-private notes are intentionally excluded. The planning adapter fails closed if the source run is incomplete or if the planner provider/model/endpoint does not match the selected seat's recorded run snapshot.
