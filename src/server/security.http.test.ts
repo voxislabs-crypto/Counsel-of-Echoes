@@ -306,6 +306,11 @@ test("project graph HTTP flow persists a proposal and requires CSRF plus exact-h
     body: { expectedDraftHash: project.proposalProvenance!.draftHash }
   });
   assert.equal(unauthenticatedApproval.status, 401);
+  const unauthenticatedMilestoneReview = await request(harness, `/api/project-graphs/${project.runId}/${project.projectId}/milestones/${(project.graph as unknown as { phases: Array<{ phaseId: string }> }).phases[0]!.phaseId}/reviews`, {
+    method: "POST",
+    body: { decision: "accept", expectedGraphVersion: project.version, comment: "" }
+  });
+  assert.equal(unauthenticatedMilestoneReview.status, 401);
 
   const sessionResult = await request(harness, "/api/auth/session");
   assert.equal(sessionResult.status, 200);
@@ -313,6 +318,13 @@ test("project graph HTTP flow persists a proposal and requires CSRF plus exact-h
   const cookie = sessionResult.setCookie!.split(";")[0]!;
   const csrfToken = sessionResult.body.csrfToken as string;
   assert.match(csrfToken, /^[a-f0-9]{64}$/);
+  const prematureMilestoneReview = await request(harness, `/api/project-graphs/${project.runId}/${project.projectId}/milestones/${(project.graph as unknown as { phases: Array<{ phaseId: string }> }).phases[0]!.phaseId}/reviews`, {
+    method: "POST",
+    cookie,
+    csrf: csrfToken,
+    body: { decision: "accept", expectedGraphVersion: project.version, comment: "" }
+  });
+  assert.equal(prematureMilestoneReview.status, 409);
 
   const invalidCsrf = await request(harness, "/api/project-graphs/" + project.runId + "/" + project.projectId + "/approve", {
     method: "POST",

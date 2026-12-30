@@ -91,6 +91,27 @@ testCase("RunStore event schema validates collaboration payloads and rejects mal
   assert.throws(() => councilEventSchema.parse({ ...envelope, payload: { scopeId: "x" } }));
 });
 
+testCase("milestone review event requires session attribution and comments for non-acceptance decisions", () => {
+  const review = {
+    schemaVersion: 1,
+    reviewId: "review_12345678",
+    projectId: "project_12345678",
+    scopeId: "scope_12345678",
+    phaseId: "phase_12345678",
+    expectedGraphVersion: 4,
+    decision: "accept",
+    reviewerUserId: "local-user",
+    reviewerSessionId: "123e4567-e89b-42d3-a456-426614174000",
+    comment: "",
+    recordedAt: "2026-12-30T12:00:00.000Z"
+  };
+  const schema = collaborationEventPayloadSchemas["collaboration.project.milestone.review.recorded"];
+  assert.equal(schema.parse(review).decision, "accept");
+  assert.equal(schema.parse({ ...review, decision: "request_changes", comment: "Add missing evidence." }).decision, "request_changes");
+  assert.throws(() => schema.parse({ ...review, decision: "reject" }));
+  assert.throws(() => schema.parse({ ...review, reviewerSessionId: "not-a-session" }));
+});
+
 testCase("candidate patch event requires immutable lineage, hashes, and unapplied execution state", () => {
   const candidate = {
     patchId: "patch_12345678", scopeId: "scope_12345678", snapshotId: "snapshot_12345678",

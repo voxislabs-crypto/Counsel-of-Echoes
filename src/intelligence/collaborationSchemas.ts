@@ -285,6 +285,23 @@ export const collaborationEventPayloadSchemas = {
   "collaboration.project.graph.created": z.object({ graph: projectExecutionGraphSchema }).strict(),
   "collaboration.project.graph.proposed": projectExecutionGraphProposalEventSchema,
   "collaboration.project.execution.transition.recorded": projectExecutionTransitionEventSchema,
+  "collaboration.project.milestone.review.recorded": z.object({
+    schemaVersion: z.literal(1),
+    reviewId: id,
+    projectId: id,
+    scopeId: id,
+    phaseId: id,
+    expectedGraphVersion: z.number().int().positive(),
+    decision: z.enum(["accept", "reject", "request_changes"]),
+    reviewerUserId: z.string().trim().min(3).max(128),
+    reviewerSessionId: z.string().uuid(),
+    comment: z.string().trim().max(4000),
+    recordedAt: z.string().datetime()
+  }).strict().superRefine((review, context) => {
+    if (review.decision !== "accept" && review.comment.length === 0) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["comment"], message: "Reject and request_changes decisions require a review comment." });
+    }
+  }),
   "collaboration.project.autonomy.decision.recorded": z.object({
     schemaVersion: z.literal(1),
     projectId: id,

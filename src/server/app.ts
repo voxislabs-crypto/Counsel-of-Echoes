@@ -832,6 +832,77 @@ export function createApp({
     }
   });
 
+  app.post("/api/project-graphs/:runId/:projectId/milestones/:phaseId/reviews", async (request, response) => {
+    const identity = sessionAuthority.resolve(readCookie(request.headers.cookie, "coe_session"));
+    if (!identity || !sessionAuthority.verifyCsrf(identity, request.get("x-coe-csrf"))) {
+      response.status(401).json({ message: "A valid local session and session-bound CSRF token are required." });
+      return;
+    }
+    if (!(blackboard instanceof RunStoreBlackboardAdapter)) {
+      response.status(503).json({ message: "Blackboard runtime is unavailable." });
+      return;
+    }
+    const decision = request.body?.decision;
+    const comment = typeof request.body?.comment === "string" ? request.body.comment.trim() : "";
+    const expectedGraphVersion = request.body?.expectedGraphVersion;
+    if (!["accept", "reject", "request_changes"].includes(decision) ||
+        !Number.isInteger(expectedGraphVersion) || expectedGraphVersion < 1 || comment.length > 4000 ||
+        (decision !== "accept" && comment.length === 0)) {
+      response.status(400).json({ message: "A valid decision, positive expectedGraphVersion, and a comment for reject/request_changes are required." });
+      return;
+    }
+    try {
+      const graphStore = projectExecutionRuntime?.graphStore ?? new ProjectExecutionGraphStore(blackboard);
+      const state = await graphStore.read(request.params.runId, request.params.projectId);
+      if (!state) {
+        response.status(404).json({ message: "Project graph not found." });
+        return;
+      }
+      if (state.version !== expectedGraphVersion) {
+        response.status(409).json({ message: "Project graph changed; refresh the milestone before reviewing.", currentVersion: state.version });
+        return;
+      }
+      const phase = state.phases.find((item) => item.phaseId === request.params.phaseId);
+      if (!phase) {
+        response.status(404).json({ message: "Project phase not found." });
+        return;
+      }
+      if (phase.status !== "completed") {
+        response.status(409).json({ message: "Only a completed phase can receive a milestone review." });
+        return;
+      }
+      const review = {
+        schemaVersion: 1 as const,
+        reviewId: randomUUID(),
+        projectId: state.projectId,
+        scopeId: state.scopeId,
+        phaseId: phase.phaseId,
+        expectedGraphVersion,
+        decision: decision as "accept" | "reject" | "request_changes",
+        reviewerUserId: identity.userId,
+        reviewerSessionId: identity.sessionId,
+        comment,
+        recordedAt: new Date().toISOString()
+      };
+      const latestRun = store.getRun(state.runId);
+      if (!latestRun) {
+        response.status(404).json({ message: "Project run not found." });
+        return;
+      }
+      const receipt = await blackboard.append({
+        runId: state.runId,
+        expectedLastSeq: latestRun.events.at(-1)?.seq ?? -1,
+        idempotencyKey: `project-milestone-review:${review.reviewId}`,
+        event: { type: "collaboration.project.milestone.review.recorded", payload: review }
+      });
+      response.status(201).json({ review: receipt.event.payload, seq: receipt.event.seq });
+    } catch (error) {
+      const message = errorMessage(error, "Milestone review could not be recorded.");
+      const status = message.startsWith("Unknown run:") ? 404 : 409;
+      response.status(status).json({ message });
+    }
+  });
+
   app.post("/api/project-graphs/:runId/:projectId/approve", async (request, response) => {
     const identity = sessionAuthority.resolve(readCookie(request.headers.cookie, "coe_session"));
     if (!identity || !sessionAuthority.verifyCsrf(identity, request.get("x-coe-csrf"))) {
