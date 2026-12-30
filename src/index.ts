@@ -16,6 +16,7 @@ import { ProviderRegistry } from "./providers/registry.js";
 import { SeatBindingStore } from "./providers/seatBindings.js";
 import { ImprovementRegistry } from "./intelligence/improvementRegistry.js";
 import { RunStoreBlackboardAdapter } from "./intelligence/collaborationBlackboard.js";
+import { createProjectExecutionRuntime } from "./intelligence/projectExecutionRuntime.js";
 import { livePlanningTool, runPlanningSession } from "./intelligence/planningOrchestrator.js";
 
 async function main() {
@@ -45,6 +46,7 @@ async function main() {
     }
   }
   const blackboard = new RunStoreBlackboardAdapter(store);
+  const projectExecutionRuntime = createProjectExecutionRuntime(blackboard);
   const conversations = new ConversationService(
     conversationStore,
     council,
@@ -64,7 +66,7 @@ async function main() {
     }
   );
   conversations.watchRuns(store);
-  const app = createApp({ council, store, config, evals, conversations, providerRegistry, seatBindings, improvements, blackboard, conversationalBlackboard: blackboard, sessionBlackboard: blackboard });
+  const app = createApp({ council, store, config, evals, conversations, providerRegistry, seatBindings, improvements, blackboard, conversationalBlackboard: blackboard, sessionBlackboard: blackboard, projectExecutionRuntime });
   const server = http.createServer(app);
 
   const presence = new RunPresence({

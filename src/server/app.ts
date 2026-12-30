@@ -23,6 +23,7 @@ import type { CollaborationBlackboard, ConversationalBlackboard } from "../intel
 import { RunStoreBlackboardAdapter } from "../intelligence/collaborationBlackboard.js";
 import { livePlanningTool, runPlanningSession } from "../intelligence/planningOrchestrator.js";
 import { getProjectScheduleSnapshot, ProjectExecutionGraphStore } from "../intelligence/projectExecutionGraph.js";
+import type { ProjectExecutionRuntime } from "../intelligence/projectExecutionRuntime.js";
 import { persistProjectExecutionGraphProposal, runProjectExecutionGraphPlanningSession } from "../intelligence/projectExecutionGraphPlanner.js";
 import { classifySessionLifecycleEvent } from "../intelligence/sessionReactivePolicy.js";
 import {
@@ -51,6 +52,7 @@ type AppDependencies = {
   blackboard?: CollaborationBlackboard;
   conversationalBlackboard?: ConversationalBlackboard;
   sessionBlackboard?: Pick<RunStoreBlackboardAdapter, "readSessionSnapshot" | "readSessionTimeline">;
+  projectExecutionRuntime?: ProjectExecutionRuntime;
 };
 
 export function createApp({
@@ -65,6 +67,7 @@ export function createApp({
   blackboard,
   conversationalBlackboard,
   sessionBlackboard,
+  projectExecutionRuntime,
 }: AppDependencies) {
   const app = express();
   const publicDir = path.resolve(process.cwd(), "public");
@@ -723,7 +726,7 @@ export function createApp({
       return;
     }
     try {
-      const graphStore = new ProjectExecutionGraphStore(blackboard);
+      const graphStore = projectExecutionRuntime?.graphStore ?? new ProjectExecutionGraphStore(blackboard);
       const references = new Map<string, { runId: string; projectId: string }>();
       for (const run of store.listRuns()) {
         for (const event of run.events) {
@@ -763,7 +766,7 @@ export function createApp({
       return;
     }
     try {
-      const state = await new ProjectExecutionGraphStore(blackboard).read(
+      const state = await (projectExecutionRuntime?.graphStore ?? new ProjectExecutionGraphStore(blackboard)).read(
         request.params.runId,
         request.params.projectId
       );
@@ -784,7 +787,7 @@ export function createApp({
       return;
     }
     try {
-      const state = await new ProjectExecutionGraphStore(blackboard).read(
+      const state = await (projectExecutionRuntime?.graphStore ?? new ProjectExecutionGraphStore(blackboard)).read(
         request.params.runId,
         request.params.projectId
       );
@@ -811,7 +814,7 @@ export function createApp({
     }
     try {
       // The local app currently has no account identity. This is an audit label, not authentication.
-      const state = await new ProjectExecutionGraphStore(blackboard).approveProposal({
+      const state = await (projectExecutionRuntime?.graphStore ?? new ProjectExecutionGraphStore(blackboard)).approveProposal({
         runId: request.params.runId,
         projectId: request.params.projectId,
         expectedDraftHash,
