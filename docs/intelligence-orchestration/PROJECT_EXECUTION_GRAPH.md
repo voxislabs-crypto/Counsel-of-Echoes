@@ -1,6 +1,6 @@
 # CoE Project Execution Graph
 
-**Status:** The graph model, deterministic lifecycle, Council planning adapter, durable proposal persistence, exact-hash approval, and local HTTP API are implemented. A first-pass browser review interface is being added in the isolated PR worktree. Graph scheduling and Forge execution remain inactive.
+**Status:** The graph model, deterministic lifecycle, Council planning adapter, durable proposal persistence, exact-hash approval, and local HTTP API are implemented. A first-pass browser review interface is implemented in the PR worktree; a real-browser interaction smoke test remains pending. Graph scheduling and Forge execution remain inactive.
 
 ## Purpose
 
@@ -119,7 +119,7 @@ The graph projection replays the proposal event and exposes the provenance along
 
 Approval is a separate typed transition. `approveProposal` requires the caller to present the expected draft hash, checks it against the currently persisted proposal, and records that hash in the approval transition. The reducer refuses an approval transition whose hash does not match the proposal provenance. Starting the project remains impossible until that approval event is recorded.
 
-The local HTTP routes now create, inspect, and approve proposals. The browser review interface is being added separately. The local application still has no authenticated account identity; passing an actor string to the store is audit attribution, not an authentication mechanism. Any task executor remains outside this slice.
+The local HTTP routes now create, inspect, and approve proposals. The browser review interface consumes these routes. The local application still has no authenticated account identity; passing an actor string to the store is audit attribution, not an authentication mechanism. Any task executor remains outside this slice.
 
 ## Local HTTP integration
 
