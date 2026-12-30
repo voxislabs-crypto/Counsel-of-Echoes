@@ -9,6 +9,8 @@ import { RunStore } from "../store/runStore.js";
 import { RunStoreBlackboardAdapter } from "./collaborationBlackboard.js";
 import { getProjectScheduleSnapshot, ProjectExecutionGraphStore } from "./projectExecutionGraph.js";
 import { ProjectExecutionScheduler } from "./projectExecutionScheduler.js";
+import { ProjectAutonomyLedger } from "./projectAutonomyLedger.js";
+import { projectAutonomyPolicySchema } from "./projectAutonomyPolicy.js";
 import { ProjectArtifactStore, type StoredProjectArtifact } from "./projectArtifactStore.js";
 import {
   projectExecutionGraphSchema,
@@ -26,11 +28,22 @@ const request: RunRequest = {
 const at = "2026-12-30T12:00:00.000Z";
 const sha = "a".repeat(64);
 
+const schedulerPolicy = projectAutonomyPolicySchema.parse({
+  schemaVersion: 1,
+  policyId: "autonomy_policy_scheduler_v1",
+  version: 1,
+  autoApproveCategories: ["investigation", "research", "testing", "verification", "documentation", "bounded_implementation", "refactoring"],
+  requireMilestoneReview: true,
+  enabled: true
+});
+
 async function withGraph(callback: (
   graphStore: ProjectExecutionGraphStore,
   runId: string,
   graph: ProjectExecutionGraph,
-  artifacts: ProjectArtifactStore
+  artifacts: ProjectArtifactStore,
+  ledger: ProjectAutonomyLedger,
+  policy: typeof schedulerPolicy
 ) => Promise<void>): Promise<void> {
   const directory = await mkdtemp(path.join(tmpdir(), "coe-project-graph-"));
   try {
@@ -44,7 +57,8 @@ async function withGraph(callback: (
     const graph = makeGraph(run.runId);
     const board = new RunStoreBlackboardAdapter(store);
     const artifacts = new ProjectArtifactStore(path.join(directory, "artifacts"));
-    await callback(new ProjectExecutionGraphStore(board, artifacts), run.runId, graph, artifacts);
+    const ledger = new ProjectAutonomyLedger(board);
+    await callback(new ProjectExecutionGraphStore(board, artifacts), run.runId, graph, artifacts, ledger, schedulerPolicy);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -684,16 +698,16 @@ test("a task cannot be requeued from a verifying state without failed evidence o
 });
 
 test("scheduler recovery replays stable dispatch identities and handles expired lease budgets", async () => {
-  await withGraph(async (graphStore, runId, graph, artifacts) => {
+  await withGraph(async (graphStore, runId, graph, artifacts, ledger, policy) => {
     await graphStore.create(graph);
     await approveAndStartProject(graphStore, runId, graph.projectId);
     await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_research_01", startedAt: at });
-    const scheduler = new ProjectExecutionScheduler(graphStore);
+    const scheduler = new ProjectExecutionScheduler(graphStore, ledger, policy);
     const first = await scheduler.recoverAndClaim({
       runId, projectId: graph.projectId, workerId: "scheduler-worker-a", now: at, leaseDurationMs: 1000
     });
     assert.equal(first.dispatchCandidates.length, 2);
-    const restarted = new ProjectExecutionScheduler(graphStore);
+    const restarted = new ProjectExecutionScheduler(graphStore, ledger, policy);
     const replayed = await restarted.recoverAndClaim({
       runId, projectId: graph.projectId, workerId: "scheduler-worker-b", now: at, leaseDurationMs: 1000
     });
@@ -716,8 +730,47 @@ test("scheduler recovery replays stable dispatch identities and handles expired 
   });
 });
 
+test("scheduler fails closed when policy is disabled and records the authorization decision", async () => {
+  await withGraph(async (graphStore, runId, graph, artifacts, ledger, policy) => {
+    await graphStore.create(graph);
+    await approveAndStartProject(graphStore, runId, graph.projectId);
+    await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_research_01", startedAt: at });
+    const disabledPolicy = { ...policy, enabled: false };
+    const result = await new ProjectExecutionScheduler(graphStore, ledger, disabledPolicy).recoverAndClaim({
+      runId, projectId: graph.projectId, workerId: "scheduler-worker", now: at, leaseDurationMs: 1000
+    });
+    assert.deepEqual(result.dispatchCandidates, []);
+    assert.deepEqual(result.authorizationRequiredTaskIds, ["task_research_a", "task_research_b"]);
+    assert.deepEqual((await graphStore.read(runId, graph.projectId))?.tasks.filter((task) => task.status === "running"), []);
+    const actionId = "scheduler_action_" + createHash("sha256").update(["task-authorization", graph.projectId, "task_research_a", "1"].join("\\0")).digest("hex");
+    const recorded = await ledger.findRecordedDecision({
+      runId, projectId: graph.projectId, scopeId: graph.scopeId, actionId,
+      policyId: disabledPolicy.policyId, policyVersion: disabledPolicy.version
+    });
+    assert.equal(recorded?.outcome, "human_authorization_required");
+    assert.ok(recorded?.reasonCodes.includes("policy_disabled"));
+  });
+});
+
+test("replayed running tasks are not dispatched under a different policy version", async () => {
+  await withGraph(async (graphStore, runId, graph, artifacts, ledger, policy) => {
+    await graphStore.create(graph);
+    await approveAndStartProject(graphStore, runId, graph.projectId);
+    await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_research_01", startedAt: at });
+    const initial = await new ProjectExecutionScheduler(graphStore, ledger, policy).recoverAndClaim({
+      runId, projectId: graph.projectId, workerId: "scheduler-worker", now: at, leaseDurationMs: 1000
+    });
+    assert.equal(initial.dispatchCandidates.length, 2);
+    const revisedPolicy = { ...policy, version: policy.version + 1 };
+    const replayed = await new ProjectExecutionScheduler(graphStore, ledger, revisedPolicy).recoverAndClaim({
+      runId, projectId: graph.projectId, workerId: "scheduler-worker-2", now: at, leaseDurationMs: 1000
+    });
+    assert.deepEqual(replayed.dispatchCandidates, []);
+    assert.deepEqual(replayed.authorizationRequiredTaskIds, ["task_research_a", "task_research_b"]);
+  });
+});
 test("scheduler never implicitly claims Forge tasks", async () => {
-  await withGraph(async (graphStore, runId, graph, artifacts) => {
+  await withGraph(async (graphStore, runId, graph, artifacts, ledger, policy) => {
     const guardedGraph = projectExecutionGraphSchema.parse({
       ...graph,
       tasks: graph.tasks.map((task) => task.taskId === "task_research_a"
@@ -727,7 +780,7 @@ test("scheduler never implicitly claims Forge tasks", async () => {
     await graphStore.create(guardedGraph);
     await approveAndStartProject(graphStore, runId, guardedGraph.projectId);
     await graphStore.startPhase({ runId, projectId: guardedGraph.projectId, phaseId: "phase_research_01", startedAt: at });
-    const result = await new ProjectExecutionScheduler(graphStore).recoverAndClaim({
+    const result = await new ProjectExecutionScheduler(graphStore, ledger, policy).recoverAndClaim({
       runId, projectId: guardedGraph.projectId, workerId: "scheduler-worker", now: at, leaseDurationMs: 1000
     });
     assert.deepEqual(result.dispatchCandidates.map((item) => item.taskId), ["task_research_b"]);
@@ -737,12 +790,12 @@ test("scheduler never implicitly claims Forge tasks", async () => {
 });
 
 test("concurrent scheduler instances converge on the same durable claims and dispatch IDs", async () => {
-  await withGraph(async (graphStore, runId, graph, artifacts) => {
+  await withGraph(async (graphStore, runId, graph, artifacts, ledger, policy) => {
     await graphStore.create(graph);
     await approveAndStartProject(graphStore, runId, graph.projectId);
     await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_research_01", startedAt: at });
-    const left = new ProjectExecutionScheduler(graphStore);
-    const right = new ProjectExecutionScheduler(graphStore);
+    const left = new ProjectExecutionScheduler(graphStore, ledger, policy);
+    const right = new ProjectExecutionScheduler(graphStore, ledger, policy);
     const input = { runId, projectId: graph.projectId, now: at, leaseDurationMs: 1000 };
     const results = await Promise.all([
       left.recoverAndClaim({ ...input, workerId: "scheduler-left" }),

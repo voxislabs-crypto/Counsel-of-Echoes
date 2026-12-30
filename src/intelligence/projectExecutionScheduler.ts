@@ -4,6 +4,8 @@ import {
   ProjectExecutionGraphStore,
   type ProjectExecutionState
 } from "./projectExecutionGraph.js";
+import { ProjectAutonomyLedger } from "./projectAutonomyLedger.js";
+import type { ProjectAutonomyPolicy } from "./projectAutonomyPolicy.js";
 
 export type ProjectTaskDispatchCandidate = {
   projectId: string;
@@ -29,13 +31,17 @@ export type ProjectSchedulerRecoveryResult = {
 /**
  * Reconciles durable task leases and produces stable dispatch identities.
  *
- * This coordinator deliberately does not invoke Forge or any execution adapter.
- * A downstream dispatcher must treat dispatchId as an idempotency key. Replaying
- * the same active lease after a process crash is intentional and safe only when
- * the receiving adapter deduplicates that key.
+ * A council task is claimed only after a matching policy decision has been
+ * durably appended to RunStore. Replayed running leases are dispatchable only
+ * when that exact task attempt still has a matching auto-approved ledger entry.
+ * This coordinator does not invoke Forge or any execution adapter.
  */
 export class ProjectExecutionScheduler {
-  constructor(private readonly graphStore: ProjectExecutionGraphStore) {}
+  constructor(
+    private readonly graphStore: ProjectExecutionGraphStore,
+    private readonly autonomyLedger: ProjectAutonomyLedger,
+    private readonly autonomyPolicy: ProjectAutonomyPolicy
+  ) {}
 
   async recoverAndClaim(input: {
     runId: string;
@@ -56,6 +62,7 @@ export class ProjectExecutionScheduler {
 
     const recoveredExpiredTaskIds: string[] = [];
     const exhaustedExpiredTaskIds: string[] = [];
+    const authorizationRequiredTaskIds = new Set<string>();
     let state = await this.requireState(input.runId, input.projectId);
     const snapshot = getProjectScheduleSnapshot(state, input.now);
 
@@ -83,8 +90,6 @@ export class ProjectExecutionScheduler {
           exhaustedExpiredTaskIds.push(expired.taskId);
         }
       } catch (error) {
-        // A competing scheduler may have won the same transition. Accept only
-        // when a fresh replay proves that the observed lease is no longer active.
         const fresh = await this.requireState(input.runId, input.projectId);
         const current = fresh.tasks.find((task) => task.taskId === expired.taskId);
         const stillExpired = current &&
@@ -99,12 +104,44 @@ export class ProjectExecutionScheduler {
     if (state.status === "running") {
       const ready = getProjectScheduleSnapshot(state, input.now).readyTasks;
       for (const candidate of ready) {
-        // Council work is the only target this scheduler may claim implicitly.
-        // Tool, human, and Forge work require a separate authorization path.
-        if (candidate.executionTarget !== "council") continue;
+        // Only Council work may be claimed implicitly. Other targets remain
+        // outside this scheduler's authority, regardless of policy outcome.
+        if (candidate.executionTarget !== "council") {
+          authorizationRequiredTaskIds.add(candidate.taskId);
+          continue;
+        }
         const runtime = state.tasks.find((task) => task.taskId === candidate.taskId);
         if (!runtime || runtime.status !== "pending") continue;
         const attempt = runtime.attemptCount + 1;
+        const actionId = taskAuthorizationActionId(input.projectId, candidate.taskId, attempt);
+        const recorded = await this.autonomyLedger.evaluateAndRecord({
+          runId: input.runId,
+          projectId: input.projectId,
+          scopeId: state.scopeId,
+          policy: this.autonomyPolicy,
+          action: {
+            actionId,
+            category: "investigation",
+            withinApprovedScope: true,
+            withinApprovedBudget: true,
+            reversible: true,
+            changesPermissions: false,
+            expandsScope: false,
+            destructive: false,
+            hasExternalSideEffect: false,
+            handlesSensitiveData: false,
+            changesArchitecture: false,
+            uncertaintyOutsidePolicy: false,
+            phaseBoundary: false
+          },
+          decidedAt: input.now
+        });
+        if (recorded.receipt.event.type !== "collaboration.project.autonomy.decision.recorded" ||
+            recorded.decision.actionId !== actionId || recorded.decision.outcome !== "auto_approved") {
+          authorizationRequiredTaskIds.add(candidate.taskId);
+          continue;
+        }
+
         try {
           state = await this.graphStore.startTask({
             runId: input.runId,
@@ -131,12 +168,30 @@ export class ProjectExecutionScheduler {
 
     state = await this.requireState(input.runId, input.projectId);
     const definitions = new Map(state.graph.tasks.map((task) => [task.taskId, task]));
-    const dispatchCandidates = state.status === "running"
-      ? state.tasks.flatMap((runtime) => {
+    const dispatchCandidates: ProjectTaskDispatchCandidate[] = [];
+    if (state.status === "running") {
+      for (const runtime of state.tasks) {
         const definition = definitions.get(runtime.taskId);
         if (!definition || definition.executionTarget !== "council" ||
-            runtime.status !== "running" || !runtime.workerId || !runtime.leaseExpiresAt) return [];
-        return [{
+            runtime.status !== "running" || !runtime.workerId || !runtime.leaseExpiresAt) continue;
+        if (!this.autonomyPolicy.enabled) {
+          authorizationRequiredTaskIds.add(runtime.taskId);
+          continue;
+        }
+        const actionId = taskAuthorizationActionId(state.projectId, runtime.taskId, runtime.attemptCount);
+        const authorization = await this.autonomyLedger.findRecordedDecision({
+          runId: input.runId,
+          projectId: input.projectId,
+          scopeId: state.scopeId,
+          actionId,
+          policyId: this.autonomyPolicy.policyId,
+          policyVersion: this.autonomyPolicy.version
+        });
+        if (authorization?.outcome !== "auto_approved") {
+          authorizationRequiredTaskIds.add(runtime.taskId);
+          continue;
+        }
+        dispatchCandidates.push({
           projectId: state.projectId,
           runId: state.runId,
           taskId: runtime.taskId,
@@ -145,14 +200,13 @@ export class ProjectExecutionScheduler {
           attempt: runtime.attemptCount,
           leaseExpiresAt: runtime.leaseExpiresAt,
           dispatchId: stableDispatchId(state.projectId, runtime.taskId, runtime.attemptCount)
-        }];
-      })
-      : [];
-    const authorizationRequiredTaskIds = state.status === "running"
-      ? getProjectScheduleSnapshot(state, input.now).readyTasks
-        .filter((task) => task.executionTarget !== "council")
-        .map((task) => task.taskId)
-      : [];
+        });
+      }
+    }
+
+    for (const task of state.status === "running" ? getProjectScheduleSnapshot(state, input.now).readyTasks : []) {
+      if (task.executionTarget !== "council") authorizationRequiredTaskIds.add(task.taskId);
+    }
 
     return {
       projectId: state.projectId,
@@ -161,7 +215,7 @@ export class ProjectExecutionScheduler {
       recoveredExpiredTaskIds,
       exhaustedExpiredTaskIds,
       dispatchCandidates,
-      authorizationRequiredTaskIds
+      authorizationRequiredTaskIds: [...authorizationRequiredTaskIds].sort()
     };
   }
 
@@ -170,6 +224,10 @@ export class ProjectExecutionScheduler {
     if (!state) throw new Error(`Unknown project graph: ${projectId}.`);
     return state;
   }
+}
+
+function taskAuthorizationActionId(projectId: string, taskId: string, attempt: number): string {
+  return stableActionId("task-authorization", projectId, taskId, String(attempt));
 }
 
 function stableActionId(...parts: string[]): string {

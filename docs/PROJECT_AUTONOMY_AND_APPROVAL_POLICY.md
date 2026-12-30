@@ -31,4 +31,4 @@ The policy itself must be supplied by trusted host composition, not by a Council
 
 ## Current limitations
 
-The ledger is implemented, but the PEG scheduler and execution path do not yet enforce it. The authenticated user milestone-response flow and consolidated review UI are also outstanding. This is therefore a durable policy-decision foundation, not yet an operational authorization gate. Worker dispatch and Forge remain disconnected. The next integration must require a persisted decision and fail closed when the policy record is missing, stale, or outside the approved scope.
+The PEG scheduler now requires a trusted policy and ledger. It records a task-attempt authorization before claiming Council work and replays dispatch candidates only when the exact project, scope, task, attempt, and policy-version decision is durably present and auto-approved. Missing, mismatched, stale-version, or non-auto-approved decisions fail closed. Non-Council targets remain outside implicit scheduler authority; Forge is not activated. The authenticated user milestone-response flow and consolidated review UI remain outstanding.

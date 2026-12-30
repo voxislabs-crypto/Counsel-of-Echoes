@@ -1,7 +1,9 @@
 import type { CollaborationAppendReceipt, CollaborationBlackboard } from "./collaborationFabricContracts.js";
 import {
   evaluateProjectAutonomy,
+  projectAutonomyDecisionSchema,
   type ProjectAutonomyAction,
+  type ProjectAutonomyDecision,
   type ProjectAutonomyPolicy
 } from "./projectAutonomyPolicy.js";
 
@@ -51,5 +53,33 @@ export class ProjectAutonomyLedger {
       }
     });
     return { decision, receipt };
+  }
+
+  async findRecordedDecision(input: {
+    runId: string;
+    projectId: string;
+    scopeId: string;
+    actionId: string;
+    policyId: string;
+    policyVersion: number;
+  }): Promise<ProjectAutonomyDecision | null> {
+    let afterSeq = -1;
+    while (true) {
+      const page = await this.blackboard.readEvents({ runId: input.runId, afterSeq, limit: 500 });
+      for (const event of page.events) {
+        if (event.type !== "collaboration.project.autonomy.decision.recorded") continue;
+        const decision = projectAutonomyDecisionSchema.safeParse(event.payload.decision);
+        if (!decision.success) continue;
+        if (event.payload.projectId !== input.projectId || event.payload.scopeId !== input.scopeId ||
+            decision.data.actionId !== input.actionId || decision.data.policyId !== input.policyId ||
+            decision.data.policyVersion !== input.policyVersion) continue;
+        return decision.data;
+      }
+      if (!page.hasMore) return null;
+      if (page.nextSeq === null || page.nextSeq <= afterSeq) {
+        throw new Error("Autonomy ledger replay returned a non-advancing event cursor.");
+      }
+      afterSeq = page.nextSeq;
+    }
   }
 }
