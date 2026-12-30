@@ -15,6 +15,8 @@ export type BlackboardSummaryInput = {
     evidence: string;
   };
   resolutionTrace: ResolutionTraceItem[];
+  tool: string;
+  researchWarnings: string[];
 };
 
 /**
@@ -56,7 +58,8 @@ export function blackboardSummary(result: BlackboardSummaryInput): string {
     : "unknown";
   return [
     `Blackboard session ${result.runId} finished.`,
-    "The mock seats researched in parallel, challenged each other on the shared workspace, and left a plan. Forge was not invoked. This is not a chamber verdict.",
+    `The three Council seats researched in parallel using ${result.tool}, challenged each other on the shared workspace, and left a plan. Forge was not invoked. This is not a chamber verdict.`,
+    ...(result.researchWarnings.length > 0 ? [`Live research warnings: ${result.researchWarnings.join("; ")}`] : ["Research status: no live source failures were reported."]),
     "",
     result.plan.trim(),
     "",

@@ -8,7 +8,7 @@ import type { RuntimeConfig } from "../providers/index.js";
 import { MockProvider } from "../providers/mockProvider.js";
 import { RunStore } from "../store/runStore.js";
 import { RunStoreBlackboardAdapter } from "./collaborationBlackboard.js";
-import { runPlanningSession } from "./planningOrchestrator.js";
+import { fixturePlanningTool, runPlanningSession } from "./planningOrchestrator.js";
 
 const question = "Should the council plan a change before anyone touches the repository?";
 
@@ -62,7 +62,8 @@ test("planning seats research in parallel, critique through the blackboard, and 
       store,
       board,
       providers: [new MockProvider("gpt"), new MockProvider("claude"), new MockProvider("grok")],
-      objective: "Plan a read-only research path for the council blackboard without applying patches."
+      objective: "Plan a read-only research path for the council blackboard without applying patches.",
+      tool: fixturePlanningTool()
     });
     const run = store.getRun(result.runId);
     assert.ok(run);
@@ -114,3 +115,37 @@ function mockConfig(): RuntimeConfig {
     voxisMaxChars: 100
   };
 }
+test("a live research-source failure is recorded without aborting the other seats or the plan", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "coe-planning-source-failure-"));
+  try {
+    const store = new RunStore(directory);
+    await store.initialize();
+    const board = new RunStoreBlackboardAdapter(store);
+    const fixture = fixturePlanningTool();
+    const result = await runPlanningSession({
+      store,
+      board,
+      providers: [new MockProvider("gpt"), new MockProvider("claude"), new MockProvider("grok")],
+      objective: "Plan a read-only research path and preserve source failures as explicit operational gaps.",
+      tool: {
+        name: "live-research-test",
+        async search(input) {
+          if (input.seatId === "claude") throw new Error("Fetch timed out");
+          return fixture.search(input);
+        }
+      }
+    });
+
+    const run = store.getRun(result.runId);
+    assert.equal(run?.status, "completed");
+    assert.deepEqual(result.researchWarnings, ["claude: Fetch timed out"]);
+    assert.equal(run?.events.some((event) =>
+      event.type === "research.failed" && event.agentId === "claude" &&
+      String(event.payload.message).includes("Fetch timed out")
+    ), true);
+    assert.equal(run?.proposals.length, 3);
+    assert.equal(result.forgeInvoked, false);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

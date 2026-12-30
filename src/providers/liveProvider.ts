@@ -134,7 +134,7 @@ export class LiveProvider implements CouncilProvider {
         evidenceFindings: [
           {
             claimId: input.target.claims[0]?.id ?? `${input.target.agentId}:c1`,
-            evidenceId: "fixture:1",
+            evidenceId: "an-evidence-id-copied-from-the-provided-bundle",
             relation: "supports"
           }
         ]
@@ -385,32 +385,65 @@ export class LiveProvider implements CouncilProvider {
   }
 
   private async fetchJson(endpoint: string, init: RequestInit, signal?: AbortSignal): Promise<Response> {
-    const opened = openProviderSignal(signal, this.timeoutMs);
-    try {
-      return await this.fetchImpl(endpoint, {
-        ...init,
-        signal: opened.signal
-      });
-    } catch (error) {
-      if (signal?.aborted) throw new Error(`${this.config.kind} request aborted`);
-      if (opened.timedOut()) {
-        throw new Error(`${this.config.kind} request timed out after ${this.timeoutMs / 1000}s`);
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const opened = openProviderSignal(signal, this.timeoutMs);
+      try {
+        const response = await this.fetchImpl(endpoint, {
+          ...init,
+          signal: opened.signal
+        });
+        const body = await response.arrayBuffer();
+        return new Response(body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers
+        });
+      } catch (error) {
+        lastError = error;
+        if (signal?.aborted) throw new Error(`${this.config.kind} request aborted`);
+        if (opened.timedOut()) {
+          throw new Error(`${this.config.kind} request timed out after ${this.timeoutMs / 1000}s`);
+        }
+        if (attempt === 0 && isTransientTransportError(error)) {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          continue;
+        }
+        throw this.describeTransportError(error);
+      } finally {
+        opened.close();
       }
-      throw this.describeTransportError(error);
-    } finally {
-      opened.close();
     }
+    throw this.describeTransportError(lastError);
   }
 
   private describeTransportError(error: unknown): Error {
     if (!isProviderAbort(error)) {
-      return error instanceof Error ? error : new Error(String(error));
+      if (!(error instanceof Error)) return new Error(String(error));
+      const cause = "cause" in error ? error.cause : undefined;
+      const causeCode = cause && typeof cause === "object" && "code" in cause ? String(cause.code) : "";
+      return causeCode ? new Error(`${error.message} (${causeCode})`, { cause: error }) : error;
     }
     const timedOut = error instanceof Error && (error.name === "TimeoutError" || /timed out/i.test(error.message));
     return new Error(timedOut
       ? `${this.config.kind} request timed out after ${this.timeoutMs / 1000}s`
       : `${this.config.kind} request aborted`);
   }
+}
+
+function isTransientTransportError(error: unknown): boolean {
+  if (isProviderAbort(error)) return false;
+  const cause = error && typeof error === "object" && "cause" in error ? error.cause : undefined;
+  const text = [error instanceof Error ? error.message : String(error), cause instanceof Error ? cause.message : String(cause ?? "")]
+    .join(" ")
+    .toLowerCase();
+  return text.includes("fetch failed")
+    || text.includes("econnreset")
+    || text.includes("econnrefused")
+    || text.includes("eai_again")
+    || text.includes("enotfound")
+    || text.includes("socket hang up")
+    || text.includes("und_err_socket");
 }
 
 function parseJsonObject(value: string): Record<string, unknown> {

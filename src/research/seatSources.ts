@@ -2,6 +2,7 @@ import type { AgentId } from "../core/agents.js";
 import type { EvidenceRetrieval } from "./collectEvidence.js";
 import { loadRedditEvidence, type RedditClient } from "./reddit.js";
 import { loadScholarEvidence, type ScholarClient } from "./scholar.js";
+import { loadHackerNewsEvidence, type HackerNewsClient } from "./hackerNews.js";
 import type { SourceKind } from "./schemas.js";
 import { loadWikipediaEvidence, type WikipediaClient } from "./wikipedia.js";
 
@@ -9,6 +10,7 @@ export type SourceClients = {
   wikipedia?: WikipediaClient;
   reddit?: RedditClient;
   scholar?: ScholarClient;
+  hackernews?: HackerNewsClient;
 };
 
 export type SeatSourceAdapter = {
@@ -18,7 +20,7 @@ export type SeatSourceAdapter = {
 };
 
 // The Strategist reads Wikipedia, the Analyst reads Semantic Scholar,
-// and the Chaos Gremlin reads Reddit. One research-on run shares all three.
+// and the Chaos Gremlin reads Hacker News. Reddit remains an explicit optional source.
 export const strategistSource: SeatSourceAdapter = {
   seat: "gpt",
   sourceKind: "wikipedia",
@@ -37,9 +39,10 @@ export const analystSource: SeatSourceAdapter = {
 
 export const gremlinSource: SeatSourceAdapter = {
   seat: "grok",
-  sourceKind: "reddit",
+  sourceKind: "hackernews",
   retrieve(query, clients, claim, signal) {
-    return loadRedditEvidence({ query, claim, client: clients?.reddit, signal });
+    if (clients?.reddit) return loadRedditEvidence({ query, claim, client: clients.reddit, signal });
+    return loadHackerNewsEvidence({ query, claim, client: clients?.hackernews, signal });
   }
 };
 

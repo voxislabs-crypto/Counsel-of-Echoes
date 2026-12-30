@@ -71,7 +71,9 @@ export function readRuntimeConfig(): RuntimeConfig {
 }
 
 export function readProviderMode(value: string | undefined): ProviderMode {
-  return value === "live" || value === "ollama" ? value : "mock";
+  if (value === undefined || value.trim() === "") return "live";
+  if (value === "live" || value === "ollama" || value === "mock") return value;
+  throw new Error(`Unsupported COE_PROVIDER_MODE '${value}'. Use live or ollama; mock is reserved for explicit test/experimental runs.`);
 }
 
 export function createProviders(config: RuntimeConfig, modeOverride?: ProviderMode): CouncilProvider[] {
@@ -87,12 +89,21 @@ export function createProviders(config: RuntimeConfig, modeOverride?: ProviderMo
   }
 
   if (mode === "live") {
-    // A missing legacy key keeps that reasoning seat and uses its mock adapter.
-    // Two configured keys used to return only those two providers.
-    return assertCouncilSeats(councilSeats.map((agentId) => liveProviderFor(config, agentId) ?? new MockProvider(agentId)));
+    const providers = councilSeats.map((agentId) => {
+      const provider = liveProviderFor(config, agentId);
+      if (!provider) {
+        throw new Error(`Live provider credentials are missing for the ${agentId} seat. Configure its provider binding and credential; production never substitutes a mock seat.`);
+      }
+      return provider;
+    });
+    return assertCouncilSeats(providers);
   }
 
-  return assertCouncilSeats(councilSeats.map((agentId) => new MockProvider(agentId)));
+  if (mode === "mock") {
+    return assertCouncilSeats(councilSeats.map((agentId) => new MockProvider(agentId)));
+  }
+
+  throw new Error("Ollama providers must be created through explicit seat bindings.");
 }
 
 export function createProviderForAgent(

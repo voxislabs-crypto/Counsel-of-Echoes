@@ -53,7 +53,7 @@ export async function runProjectExecutionGraphPlanningSession(input: {
   projectId: string;
   createdAt: string;
   policy: ProjectGraphPlanningPolicy;
-  tool?: PlanningTool;
+  tool: PlanningTool;
   signal?: AbortSignal;
 }): Promise<ProjectExecutionGraphPlanningSessionResult> {
   const plannerBinding = input.providers.find((provider) => provider.agentId === input.planner.agentId);
@@ -69,7 +69,7 @@ export async function runProjectExecutionGraphPlanningSession(input: {
     board: input.board,
     providers: input.providers,
     objective: input.objective,
-    ...(input.tool ? { tool: input.tool } : {}),
+    tool: input.tool,
     ...(input.signal ? { signal: input.signal } : {})
   });
   throwIfAborted(input.signal);

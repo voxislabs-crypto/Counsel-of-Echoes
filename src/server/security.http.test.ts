@@ -103,6 +103,11 @@ test("Voxis session lifecycle ingress requires a bearer token and appends idempo
   });
   assert.equal(accepted.status, 202);
   assert.equal((accepted.body as { duplicate: boolean }).duplicate, false);
+  const reaction = (accepted.body as { reaction: { disposition: string; wakeCouncil: boolean; wakeAvmr: boolean; workClass: string } }).reaction;
+  assert.equal(reaction.disposition, "context_available");
+  assert.equal(reaction.workClass, "none");
+  assert.equal(reaction.wakeCouncil, false);
+  assert.equal(reaction.wakeAvmr, false);
 
   const duplicate = await request(harness, "/api/integrations/voxis/session-events", {
     method: "POST", body, omitOrigin: true, csrf: false,
@@ -111,6 +116,14 @@ test("Voxis session lifecycle ingress requires a bearer token and appends idempo
   assert.equal(duplicate.status, 200);
   assert.equal((duplicate.body as { duplicate: boolean }).duplicate, true);
   assert.equal(harness.store.readSessionEvents(event.sessionId)?.events.length, 1);
+  const snapshot = await request(harness, `/api/sessions/${event.sessionId}/blackboard`);
+  assert.equal(snapshot.status, 200);
+  assert.equal((snapshot.body as { snapshot: { status: string } }).snapshot.status, "active");
+  const timeline = await request(harness, `/api/sessions/${event.sessionId}/blackboard/events?afterSeq=-1&limit=10`);
+  assert.equal(timeline.status, 200);
+  assert.equal((timeline.body as { timeline: { events: unknown[] } }).timeline.events.length, 1);
+  const invalidCursor = await request(harness, `/api/sessions/${event.sessionId}/blackboard/events?afterSeq=-2`);
+  assert.equal(invalidCursor.status, 400);
 });
 
 test("Blackboard HTTP routes expose replayable snapshots and bounded event pages", async (context) => {
@@ -163,40 +176,43 @@ test("Blackboard HTTP routes expose replayable snapshots and bounded event pages
   assert.equal(seat.status, 400);
 });
 
-test("planning route runs the mock blackboard session and refuses a live mode", async (context) => {
+test("production planning route refuses mock-mode execution", async (context) => {
   const harness = await createHarness(context);
   const rejected = await request(harness, "/api/orchestration/plans", {
     method: "POST",
-    body: { objective: "Plan the blackboard without writing files.", mode: "live" }
-  });
-  assert.equal(rejected.status, 400);
-  assert.equal(harness.providerRequests.length, 0);
-
-  const planned = await request(harness, "/api/orchestration/plans", {
-    method: "POST",
     body: { objective: "Plan a read-only blackboard path before any repository edit." }
   });
-  assert.equal(planned.status, 200);
-  assert.equal(planned.body.forgeInvoked, false);
-  assert.equal(planned.body.forgeAuthority, "none");
-  assert.equal(Array.isArray(planned.body.resolutionTrace), true);
+  assert.equal(rejected.status, 503);
+  assert.match(rejected.body.message as string, /Production planning is disabled in mock mode/);
   assert.equal(harness.providerRequests.length, 0);
+});
 
-  const runId = String(planned.body.runId);
-  const shared = await request(harness, `/api/runs/${runId}/workspace`);
-  assert.equal(shared.status, 200);
-  const sharedJson = JSON.stringify(shared.body.workspace);
-  assert.equal(sharedJson.includes("private-draft:"), false);
-  assert.equal((shared.body.workspace as { contributions: unknown[] }).contributions.length, 3);
-  assert.equal((shared.body.workspace as { challenges: unknown[] }).challenges.length, 3);
-
-  const gpt = await request(harness, "/api/runs/" + runId + "/workspace/gpt");
-  const claude = await request(harness, "/api/runs/" + runId + "/workspace/claude");
-  const grok = await request(harness, "/api/runs/" + runId + "/workspace/grok");
-  assert.equal(gpt.status, 403);
-  assert.equal(claude.status, 403);
-  assert.equal(grok.status, 403);
-  assert.match(gpt.body.message as string, /authenticated seat identity/);
+test("production HTTP routes reject explicit mock-mode overrides", async (context) => {
+  const harness = await createHarness(context, { providerMode: "live" });
+  const run = await request(harness, "/api/runs", {
+    method: "POST",
+    body: { question: "Exercise the production live-mode boundary.", mode: "mock" }
+  });
+  assert.equal(run.status, 400);
+  assert.match(run.body.message as string, /Per-request provider mode overrides are disabled/);
+  const evaluation = await request(harness, "/api/evals", {
+    method: "POST",
+    body: { mode: "mock" }
+  });
+  assert.equal(evaluation.status, 400);
+  assert.match(evaluation.body.message as string, /Per-request provider mode overrides are disabled/);
+  const alternate = await request(harness, "/api/evals", {
+    method: "POST",
+    body: { mode: "ollama" }
+  });
+  assert.equal(alternate.status, 400);
+  assert.match(alternate.body.message as string, /Per-request provider mode overrides are disabled/);
+  const conversation = await request(harness, "/api/conversations/unused/messages", {
+    method: "POST",
+    body: { text: "This must not reach a mock completer.", mode: "mock" }
+  });
+  assert.equal(conversation.status, 400);
+  assert.match(conversation.body.message as string, /Per-request provider mode overrides are disabled/);
 });
 
 test("project graph HTTP flow persists a proposal and requires CSRF plus exact-hash approval", async (context) => {
@@ -900,6 +916,7 @@ async function createHarness(
       providerRegistry,
       seatBindings,
       blackboard,
+      sessionBlackboard: blackboard,
     }),
   );
   attachCouncilWebSocket(server, store);

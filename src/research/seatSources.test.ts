@@ -26,8 +26,25 @@ test("each seat reads its own source", () => {
   assert.equal(sourceAdapterFor("claude")?.seat, "claude");
   assert.equal(sourceAdapterFor("claude")?.sourceKind, "scholar");
   assert.equal(sourceAdapterFor("grok")?.seat, "grok");
-  assert.equal(sourceAdapterFor("grok")?.sourceKind, "reddit");
+  assert.equal(sourceAdapterFor("grok")?.sourceKind, "hackernews");
   assert.equal(sourceAdapterFor("voxis"), undefined);
+});
+
+test("Grok uses the live Hacker News adapter by default", async () => {
+  const adapter = sourceAdapterFor("grok");
+  assert.ok(adapter);
+  const retrieval = await adapter.retrieve("persistent agent memory", {
+    hackernews: {
+      search: async () => [{
+        objectID: "51099675",
+        story_id: 51099000,
+        story_title: "Agent memory architecture",
+        comment_text: "Persistent state should be explicit and auditable."
+      }]
+    }
+  });
+  assert.equal(retrieval.items[0]?.sourceKind, "hackernews");
+  assert.equal(retrieval.items[0]?.sourceUrl, "https://news.ycombinator.com/item?id=51099000");
 });
 
 test("wikipedia retrieval keeps at most three items, their urls, and a bounded excerpt", async () => {
@@ -65,7 +82,7 @@ test("a failed wikipedia search returns no items", async () => {
     }
   });
 
-  assert.deepEqual(retrieval, { items: [], failed: 0 });
+  assert.deepEqual(retrieval, { items: [], failed: 1, error: "Wikipedia rate limited" });
 });
 
 test("a failed excerpt is skipped and the remaining item keeps the next id", async () => {
@@ -124,7 +141,8 @@ test("a wikipedia failure during research on leaves an empty bundle", async () =
     scholar: quietScholar
   });
 
-  assert.equal(bundle.status, "empty");
+  assert.equal(bundle.status, "partial");
+  assert.match(bundle.errors?.[0] ?? "", /Wikipedia unavailable/);
   assert.deepEqual(bundle.items, []);
 });
 

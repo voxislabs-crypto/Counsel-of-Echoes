@@ -64,7 +64,7 @@ test("a rate-limited reddit search returns no items", async () => {
     }
   });
 
-  assert.deepEqual(retrieval, { items: [], failed: 0 });
+  assert.deepEqual(retrieval, { items: [], failed: 1, error: "Reddit rate limited" });
 });
 
 test("a reddit excerpt prefers the top comment and stays within 800 characters", async () => {
@@ -167,7 +167,8 @@ test("reddit results join the shared bundle and a reddit failure leaves wikipedi
     scholar: { search: async () => [] }
   });
 
-  assert.equal(wikipediaOnly.status, "ok");
+  assert.equal(wikipediaOnly.status, "partial");
+  assert.match(wikipediaOnly.errors?.[0] ?? "", /Reddit unavailable/);
   assert.deepEqual(wikipediaOnly.items.map((item) => item.id), ["wikipedia:1"]);
 });
 

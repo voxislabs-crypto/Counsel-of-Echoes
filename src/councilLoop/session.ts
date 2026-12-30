@@ -153,11 +153,11 @@ export class CouncilLoop {
   async start(question: string): Promise<void> {
     this.question = question.trim();
     this.status = "running";
-    this.project({ seat: "user", text: this.question, references: ["question"] });
     await this.recordEvent("council.loop.started", {
       question: this.question,
       providerAssignments: this.providerAssignments.map((item) => ({ ...item }))
     });
+    await this.project({ seat: "user", text: this.question, references: ["question"] });
     await this.persistCheckpoint();
     await this.openings();
     await this.persistCheckpoint();
@@ -228,7 +228,7 @@ export class CouncilLoop {
   private async applyQueuedMessages(): Promise<void> {
     while (this.queuedUserMessages.length > 0) {
       const message = this.queuedUserMessages.shift()!;
-      this.clearRound();
+      const roundReset = this.clearRound("user_interjection");
       this.pendingBids = [];
       const turn: Turn = {
         id: this.id(),
@@ -242,11 +242,12 @@ export class CouncilLoop {
       };
       this.transcript.push(turn);
       this.round.push(turn);
-      this.project({ seat: "user", text: message, references: ["question"] });
       this.status = "running";
       this.pauseReason = undefined;
+      await this.project({ seat: "user", text: message, references: ["question"] });
       this.stopReasonText = undefined;
       this.log.push({ kind: "user", turnId: turn.id });
+      await roundReset;
       await this.recordEvent("council.loop.user.interjected", { text: message, turnId: turn.id });
       await this.recordEvent("council.loop.turn.recorded", { turn });
       if (this.transcript.length >= TURN_LIMIT) {
@@ -306,7 +307,7 @@ export class CouncilLoop {
       this.transcript.push(turn);
       this.round.push(turn);
       await this.recordEvent("council.loop.turn.recorded", { turn: { ...turn } });
-      this.project({ seat, text: reply.text, references: ["question"] });
+      await this.project({ seat, text: reply.text, references: ["question"] });
       this.remember(seat, `Opening. Stance: ${reply.stance} (${reply.confidence}).`);
       this.refreshTheatrics(this.transcript.filter((item) => item.move === "opening").map((item) => ({
         seat: item.seat,
@@ -352,7 +353,7 @@ export class CouncilLoop {
           move: "extend" as const,
           replyTo: "question",
           urgency: 0,
-          why: "Fallback turn while no provider bid is available."
+          why: "Scheduler-assigned turn because no provider bid was available; this is not a model-generated bid."
         }));
       this.pendingBids = [];
       const preferredBid = this.preferredNextSeat
@@ -368,7 +369,7 @@ export class CouncilLoop {
         if (remainingBids.length > 0) {
           remainingBids = remainingBids.filter((bid) => bid.seat !== selected.bid.seat);
         }
-        this.clearRound();
+        await this.clearRound("seat_selection");
         const selectionLogIndex = this.log.length;
         this.log.push({
           kind: "selection",
@@ -429,7 +430,7 @@ export class CouncilLoop {
       this.transcript.push(turn);
       this.round.push(turn);
       await this.recordEvent("council.loop.turn.recorded", { turn: { ...turn } });
-      this.project({ seat: turn.seat, text: reply.text, references: [turn.replyTo] });
+      await this.project({ seat: turn.seat, text: reply.text, references: [turn.replyTo] });
       this.remember(turn.seat, `Spoke ${turn.move}. Stance: ${reply.stance} (${reply.confidence}).`);
       const interrupted = this.interruptedSeat(turn);
       this.refreshTheatrics([{ seat: turn.seat, move: turn.move, urgency: turn.urgency ?? 0 }], interrupted);
@@ -544,6 +545,9 @@ export class CouncilLoop {
         this.preferredNextSeat = decision.targetSeat && this.pendingBids.some((bid) => bid.seat === decision.targetSeat)
           ? decision.targetSeat
           : null;
+        await this.recordEvent("collaboration.council.orchestration.preference.recorded", {
+          preferredSeat: this.preferredNextSeat
+        });
         return;
       }
       if (decision.action === "conclude") {
@@ -681,16 +685,18 @@ export class CouncilLoop {
     else parseStance(raw);
   }
 
-  private project(entry: { seat: string; text: string; references: string[] }): void {
+  private async project(entry: { seat: string; text: string; references: string[] }): Promise<void> {
     const text = entry.text.trim();
     if (!text) return;
-    this.blackboard.push({
+    const projected: BlackboardEntry = {
       id: `b${this.nextBoard}`,
       seat: entry.seat,
       text,
-      references: entry.references,
+      references: [...entry.references],
       timestamp: Date.now()
-    });
+    };
+    await this.recordEvent("council.loop.blackboard.entry.recorded", { entry: projected });
+    this.blackboard.push(projected);
     this.nextBoard += 1;
   }
 
@@ -699,8 +705,13 @@ export class CouncilLoop {
     this.scratch[seat] = next.length > SCRATCH_LIMIT ? next.slice(next.length - SCRATCH_LIMIT) : next;
   }
 
-  private clearRound(): void {
+  private clearRound(reason: "user_interjection" | "seat_selection" | "judge_release"): Promise<void> {
     this.round = [];
+    return this.recordEvent("collaboration.council.orchestration.round.reset", {
+      schemaVersion: 1,
+      reason,
+      recordedAt: new Date().toISOString()
+    });
   }
 
   private knownTurns(): Turn[] {
@@ -736,7 +747,7 @@ export class CouncilLoop {
     this.theatrics = portrayPaused();
     try {
       await this.say("user", message);
-      this.project({ seat: "user", text: message, references: ["judge-dialogue"] });
+      await this.project({ seat: "user", text: message, references: ["judge-dialogue"] });
       this.abortActive("Counsil paused for the Judge.");
       await this.persistCheckpoint();
       if (generation === this.judgeGeneration && this.judgeMode === "conversing") await this.replyAside(message, generation);
@@ -791,12 +802,12 @@ export class CouncilLoop {
     if (this.status === "stopped" || this.status === "error") return;
     const lastUser = [...this.dialogue].reverse().find((line) => line.role === "user");
     const lastJudge = [...this.dialogue].reverse().find((line) => line.role === "judge");
-    if (lastJudge) this.project({ seat: "judge", text: lastJudge.text, references: ["judge-dialogue", ...(lastUser ? [lastUser.id] : [])] });
+    if (lastJudge) await this.project({ seat: "judge", text: lastJudge.text, references: ["judge-dialogue", ...(lastUser ? [lastUser.id] : [])] });
     const note = inject.trim();
-    if (note && !/^empty$/i.test(note)) this.project({ seat: "judge", text: note, references: ["judge-handoff"] });
+    if (note && !/^empty$/i.test(note)) await this.project({ seat: "judge", text: note, references: ["judge-handoff"] });
     if (decision?.action === "redirect_branch" && decision.branchObjective) this.project({ seat: "judge", text: "Proposed branch (confirmation required): " + decision.branchObjective + " — " + decision.reason, references: ["judge-decision"] });
     else if (decision?.action === "request_workflow" && decision.workflow && decision.workflowObjective) this.project({ seat: "judge", text: "Proposed workflow (not activated; confirmation and adapter validation required): " + decision.workflow + " — " + decision.workflowObjective + " — " + decision.reason, references: ["judge-decision"] });
-    this.clearRound();
+    await this.clearRound("judge_release");
     this.pendingBids = [];
     this.theatrics = portrayRound({ seats: [] });
     if (this.status === "paused") {

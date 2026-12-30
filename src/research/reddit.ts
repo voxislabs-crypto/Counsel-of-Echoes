@@ -66,7 +66,7 @@ export function buildRedditSearchText(question: string, claim?: string): string 
   return buildSourceQuery(question, claim);
 }
 
-// Chaos Gremlin retrieval. A failed or rate-limited Reddit call returns no items.
+// Optional Reddit retrieval. Transport failures are retained as explicit error evidence.
 export async function loadRedditEvidence(input: {
   query: string;
   claim?: string;
@@ -122,7 +122,7 @@ export async function loadRedditEvidence(input: {
     };
   } catch (error) {
     if (isRunCancellation(error)) throw error;
-    return { items: [], failed: 0 };
+    return { items: [], failed: 1, error: error instanceof Error ? error.message : "Reddit retrieval failed." };
   }
 }
 

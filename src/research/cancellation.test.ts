@@ -66,7 +66,7 @@ test("an in-flight research abort fails the gather", async () => {
   await assert.rejects(pending, (error: unknown) => isRunCancellation(error));
 });
 
-test("an ordinary research failure and a fetch timeout still return an empty bundle", async () => {
+test("ordinary research failures and fetch timeouts remain visible as partial bundles", async () => {
   const failed = await gather({
     query,
     mode: "live",
@@ -74,8 +74,9 @@ test("an ordinary research failure and a fetch timeout still return an empty bun
     reddit: { search: async () => [] },
     scholar: { search: async () => [] }
   });
-  assert.equal(failed.status, "empty");
+  assert.equal(failed.status, "partial");
   assert.equal(failed.items.length, 0);
+  assert.match(failed.errors?.[0] ?? "", /adapter failure/);
 
   const timedOut = await gather({
     query,
@@ -84,10 +85,11 @@ test("an ordinary research failure and a fetch timeout still return an empty bun
     reddit: { search: async () => [] },
     scholar: { search: async () => [] }
   });
-  assert.equal(timedOut.status, "empty");
+  assert.equal(timedOut.status, "partial");
+  assert.match(timedOut.errors?.[0] ?? "", /Fetch timed out/);
 });
 
-test("scholar retrieval rethrows cancellation and still swallows an adapter failure", async () => {
+test("scholar retrieval rethrows cancellation and reports an adapter failure", async () => {
   const controller = new AbortController();
   controller.abort();
   let called = false;
@@ -102,7 +104,7 @@ test("scholar retrieval rethrows cancellation and still swallows an adapter fail
     query,
     client: { search: async () => { throw new Error("scholar down"); } }
   });
-  assert.deepEqual(empty, { items: [], failed: 0 });
+  assert.deepEqual(empty, { items: [], failed: 1, error: "scholar down" });
 });
 
 async function waitFor(predicate: () => boolean): Promise<void> {

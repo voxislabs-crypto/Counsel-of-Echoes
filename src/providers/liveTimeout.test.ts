@@ -22,6 +22,27 @@ test("a caller abort is reported as aborted rather than timed out", async () => 
   });
 });
 
+test("a transient live transport failure is retried once", async () => {
+  let attempts = 0;
+  const provider = new LiveProvider({
+    kind: "openrouter",
+    apiKey: "sk-test",
+    modelName: "model-test",
+    agentId: "gpt",
+    timeoutMs: 1_000,
+    fetchImpl: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new TypeError("fetch failed");
+      return new Response(JSON.stringify({ choices: [{ message: { content: "LIVE_OK" } }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
+  });
+  assert.equal(await provider.respond("reply"), "LIVE_OK");
+  assert.equal(attempts, 2);
+});
+
 test("a stalled live call fails with the provider timeout", async () => {
   const provider = new LiveProvider({
     kind: "openai",
@@ -30,6 +51,22 @@ test("a stalled live call fails with the provider timeout", async () => {
     agentId: "gpt",
     timeoutMs: 40,
     fetchImpl: hangingFetch()
+  });
+  await assert.rejects(provider.respond("return the finding"), /timed out/i);
+});
+
+test("the live provider timeout covers a stalled response body", async () => {
+  const provider = new LiveProvider({
+    kind: "openrouter",
+    apiKey: "sk-test",
+    modelName: "model-test",
+    agentId: "gpt",
+    timeoutMs: 40,
+    fetchImpl: async (_input, init) => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        init?.signal?.addEventListener("abort", () => controller.error(new Error("body aborted")), { once: true });
+      }
+    }), { status: 200 })
   });
   await assert.rejects(provider.respond("return the finding"), /timed out/i);
 });

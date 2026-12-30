@@ -26,6 +26,8 @@ test("the blackboard summary names the claim score and says Forge stayed idle", 
       consensus: "disagreement",
       evidence: "unchecked 2"
     },
+    tool: "live-research-sources",
+    researchWarnings: [],
     resolutionTrace: [{
       claimRef: "gpt:c1",
       statement: "The workspace holds the plan.",

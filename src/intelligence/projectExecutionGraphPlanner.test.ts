@@ -7,7 +7,7 @@ import { MockProvider } from "../providers/mockProvider.js";
 import { RunStore } from "../store/runStore.js";
 import { RunStoreBlackboardAdapter } from "./collaborationBlackboard.js";
 import { chamberScopeId } from "./chamberWorkspace.js";
-import { runPlanningSession } from "./planningOrchestrator.js";
+import { fixturePlanningTool, runPlanningSession } from "./planningOrchestrator.js";
 import {
   projectExecutionGraphDraftSchema,
   type ProjectExecutionGraphDraft,
@@ -91,7 +91,8 @@ async function withCompletedPlanningRun(
         new MockProvider("claude"),
         new MockProvider("grok")
       ],
-      objective: "Plan a multi-step project and preserve independent Council disagreement."
+      objective: "Plan a multi-step project and preserve independent Council disagreement.",
+      tool: fixturePlanningTool()
     });
     const run = store.getRun(result.runId);
     assert.ok(run);
@@ -294,6 +295,7 @@ test("one-call project planning runs the three-seat Council before compiling an 
       planner,
       objective: "Plan a small deliverable with all three Council seats and compile the result.",
       projectId: "project_one_call_01",
+      tool: fixturePlanningTool(),
       createdAt: "2026-12-30T17:30:00.000Z",
       policy: {
         allowedCapabilities: ["reasoning", "structured_output", "web_research", "independent_verification"],
@@ -346,6 +348,7 @@ test("one-call planning rejects an unbound planner before creating a Council run
         planner,
         objective: "Plan a small deliverable with all three Council seats.",
         projectId: "project_unbound_01",
+        tool: fixturePlanningTool(),
         createdAt: "2026-12-30T17:30:00.000Z",
         policy: {
           allowedCapabilities: ["reasoning"],

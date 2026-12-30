@@ -16,7 +16,7 @@ import { ProviderRegistry } from "./providers/registry.js";
 import { SeatBindingStore } from "./providers/seatBindings.js";
 import { ImprovementRegistry } from "./intelligence/improvementRegistry.js";
 import { RunStoreBlackboardAdapter } from "./intelligence/collaborationBlackboard.js";
-import { fixturePlanningTool, runPlanningSession } from "./intelligence/planningOrchestrator.js";
+import { livePlanningTool, runPlanningSession } from "./intelligence/planningOrchestrator.js";
 
 async function main() {
   const config = readRuntimeConfig();
@@ -56,15 +56,15 @@ async function main() {
         plan: (input) => runPlanningSession({
           store,
           board: blackboard,
-          providers: council.createCollaborationProviders("mock"),
+          providers: council.createCollaborationProviders(),
           objective: input.objective,
-          tool: fixturePlanningTool()
+          tool: livePlanningTool()
         })
       }
     }
   );
   conversations.watchRuns(store);
-  const app = createApp({ council, store, config, evals, conversations, providerRegistry, seatBindings, improvements, blackboard, conversationalBlackboard: blackboard });
+  const app = createApp({ council, store, config, evals, conversations, providerRegistry, seatBindings, improvements, blackboard, conversationalBlackboard: blackboard, sessionBlackboard: blackboard });
   const server = http.createServer(app);
 
   const presence = new RunPresence({

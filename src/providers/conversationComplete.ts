@@ -36,10 +36,14 @@ export function createConversationCompleter(
 
   if (config.providerMode === "live") {
     const target = selectLiveTarget(config);
-    if (target) return createLiveConversationCompleter(target, deps.fetchImpl ?? fetch);
+    if (!target) {
+      throw new Error("Live conversation credentials are missing. Configure a live provider; production never falls back to a mock conversation.");
+    }
+    return createLiveConversationCompleter(target, deps.fetchImpl ?? fetch);
   }
 
-  return createMockConversationCompleter();
+  if (config.providerMode === "mock") return createMockConversationCompleter();
+  throw new Error("Ollama conversation must be created through its configured local adapter.");
 }
 
 export function createMockConversationCompleter(): ConversationCompleter {
