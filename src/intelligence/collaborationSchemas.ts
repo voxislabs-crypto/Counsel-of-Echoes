@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { projectExecutionGraphSchema, projectExecutionTransitionEventSchema } from "./projectExecutionGraphContracts.js";
 import { judgeDecisionSchema } from "../councilLoop/judgeDecision.js";
 import {
   collaborationModeSchema,
@@ -280,6 +281,8 @@ export const dissentRecordSchema = z.object({
 }).strict();
 
 export const collaborationEventPayloadSchemas = {
+  "collaboration.project.graph.created": z.object({ graph: projectExecutionGraphSchema }).strict(),
+  "collaboration.project.execution.transition.recorded": projectExecutionTransitionEventSchema,
   "collaboration.scope.proposed": z.object({ scope: engineeringScopeContractSchema }).strict(),
   "collaboration.scope.approved": z.object({ scopeId: id, approvedBy: shortText, approvedAt: z.string().datetime() }).strict(),
   "collaboration.scope.rejected": z.object({ scopeId: id, reason: shortText }).strict(),
