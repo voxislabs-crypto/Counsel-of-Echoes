@@ -37,7 +37,7 @@ const sessionExecutionSchema = z.object({
   contextPlan: contextPlanSchema,
   question: z.string().trim().min(10).max(4000),
   context: z.string().max(12000).default(""),
-  parentPermissions: parentPermissionSchema.default({})
+  parentPermissions: parentPermissionSchema.prefault({})
 }).strict();
 
 const sessionTurnSchema = z.object({

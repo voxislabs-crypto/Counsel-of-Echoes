@@ -97,5 +97,5 @@ test("proposalSchema stays strict for object-shaped assumptions", () => {
     ...rawProposal({ assumptions: [{ text: "We have models." }] }),
     agentId: "grok",
     model: "qwen2.5:7b"
-  }), /Expected string, received object/);
+  }), /Invalid input: expected string, received object/);
 });

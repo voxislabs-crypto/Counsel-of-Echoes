@@ -109,7 +109,7 @@ test("a failed repair reports the attempt and does not pad the short list", asyn
       assert.equal(calls, 1);
       assert.ok(error instanceof Error);
       assert.match(error.message, /Proposal failed for grok \(qwen2\.5:7b\): after repair \(first attempt had 1 claim\(s\)\)/);
-      assert.match(error.message, /Array must contain at least 2 element\(s\)/);
+      assert.match(error.message, /Too small: expected array to have >=2 items/);
       return true;
     }
   );
@@ -117,7 +117,7 @@ test("a failed repair reports the attempt and does not pad the short list", asyn
   assert.deepEqual(mergeRepairedClaims(rawProposal([]), { claims: [] }).claims, []);
   assert.throws(
     () => proposalSchema.parse({ ...rawProposal([original]), agentId: "grok", model: "qwen2.5:7b" }),
-    /Array must contain at least 2 element\(s\)/
+    /Too small: expected array to have >=2 items/
   );
 });
 

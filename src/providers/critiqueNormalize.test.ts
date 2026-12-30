@@ -66,7 +66,7 @@ test("the critique schema still rejects an object concern", () => {
 
   assert.equal(parsed.success, false);
   if (!parsed.success) {
-    assert.equal(parsed.error.issues[0]?.message, "Expected string, received object");
+    assert.equal(parsed.error.issues[0]?.message, "Invalid input: expected string, received object");
     assert.deepEqual(parsed.error.issues[0]?.path, ["concerns", 0]);
   }
 });
@@ -120,9 +120,9 @@ test("a missing targetAgentId with no critiqued seat fails and a foreign id is n
   assert.equal(parsed.success, false);
   if (!parsed.success) {
     const issue = parsed.error.issues.find((item) => item.path[0] === "targetAgentId");
-    assert.equal(issue?.code, "invalid_type");
-    assert.equal(issue && "received" in issue ? issue.received : undefined, "undefined");
-    assert.match(String(issue && "expected" in issue ? issue.expected : ""), /gpt/);
+    assert.equal(issue?.code, "invalid_value");
+    assert.equal(issue && "input" in issue ? issue.input : undefined, undefined);
+    assert.match(JSON.stringify(issue), /gpt/);
     assert.deepEqual(issue?.path, ["targetAgentId"]);
   }
 });

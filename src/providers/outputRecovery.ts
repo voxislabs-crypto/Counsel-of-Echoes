@@ -315,7 +315,7 @@ function dedupeIssues(issues: ValidationIssue[]): ValidationIssue[] {
 }
 
 function issueMessage(issue: z.ZodIssue): string {
-  if (issue.code === "invalid_type" && issue.received === "undefined") {
+  if (issue.code === "invalid_type" && issue.input === undefined) {
     return `Required (${issue.expected})`;
   }
   return issue.message;

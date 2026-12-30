@@ -46,7 +46,7 @@ export const deliberationModeProfileSchema = z.object({
     claude: seatMandateSchema,
     grok: seatMandateSchema
   }).strict(),
-  subprofileMandates: z.record(z.enum(deliberationSubprofileIds), z.object({
+  subprofileMandates: z.partialRecord(z.enum(deliberationSubprofileIds), z.object({
     gpt: seatMandateSchema,
     claude: seatMandateSchema,
     grok: seatMandateSchema

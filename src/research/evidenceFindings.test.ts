@@ -96,7 +96,7 @@ test("a null evidenceId with no unique source fails and names the seat, model, a
       assert.match(error.message, /Evidence sources: none/);
       assert.match(error.message, /finding\[0\] claimId=gpt:c1 evidenceId was null/);
       assert.match(error.message, /finding\[1\] claimId=gpt:c2 evidenceId was null/);
-      assert.doesNotMatch(error.message, /Expected string, received null/);
+      assert.doesNotMatch(error.message, /Invalid input: expected string, received null/);
       assert.doesNotMatch(error.message, /on the first attempt/);
       return true;
     }
@@ -109,7 +109,7 @@ test("a null evidenceId with no unique source fails and names the seat, model, a
   });
   assert.equal(direct.success, false);
   if (!direct.success) {
-    assert.match(direct.error.issues[0]?.message ?? "", /Expected string, received null/);
+    assert.match(direct.error.issues[0]?.message ?? "", /Invalid input: expected string, received null/);
   }
 });
 
