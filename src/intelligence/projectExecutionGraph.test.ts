@@ -7,6 +7,7 @@ import type { RunRequest } from "../core/schemas.js";
 import { RunStore } from "../store/runStore.js";
 import { RunStoreBlackboardAdapter } from "./collaborationBlackboard.js";
 import { getProjectScheduleSnapshot, ProjectExecutionGraphStore } from "./projectExecutionGraph.js";
+import { ProjectExecutionScheduler } from "./projectExecutionScheduler.js";
 import {
   projectExecutionGraphSchema,
   topologicalOrder,
@@ -184,7 +185,9 @@ async function verifyTask(
   criterionId: string,
   attempt: number
 ): Promise<void> {
-  await graphStore.recordVerification({
+  const outputContractId = taskId === "task_research_a" ? "research_a" :
+    taskId === "task_research_b" ? "research_b" : "final_synthesis";
+  await graphStore.recordTrustedVerification({
     runId,
     projectId: "project_ferrari_01",
     ownerKind: "task",
@@ -192,11 +195,13 @@ async function verifyTask(
     criterionId,
     attempt,
     result: "passed",
-    evidenceRef: `artifact:verification:${criterionId}:attempt-${attempt}`,
+    evidenceRef: outputContractId === "research_a" ? "artifact:research-a" :
+      outputContractId === "research_b" ? "artifact:research-b" : "artifact:final",
     evidenceSha256: sha,
     note: "Independent verification passed.",
     verifier: "independent-verifier",
-    verifiedAt: at
+    verifiedAt: at,
+    outputContractId
   });
 }
 
@@ -323,6 +328,31 @@ test("a multi-phase project persists, gates dependencies, requires verification,
   });
 });
 
+test("legacy caller-authored verification cannot satisfy trusted task completion", async () => {
+  await withGraph(async (graphStore, runId, graph) => {
+    await graphStore.create(graph);
+    await approveAndStartProject(graphStore, runId, graph.projectId);
+    await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_research_01", startedAt: at });
+    await graphStore.startTask({
+      runId, projectId: graph.projectId, taskId: "task_research_a", workerId: "worker-a",
+      startedAt: at, leaseDurationMs: 30000
+    });
+    await graphStore.recordVerification({
+      runId, projectId: graph.projectId, ownerKind: "task", ownerId: "task_research_a",
+      criterionId: "criterion_research_a", attempt: 1, result: "passed",
+      evidenceRef: "artifact:research-a", evidenceSha256: sha,
+      note: "Caller-authored legacy verification.", verifier: "forged-independent-verifier", verifiedAt: at
+    });
+    const state = await graphStore.read(runId, graph.projectId);
+    assert.equal(state?.verifications[0]?.trusted, false);
+    await assert.rejects(() => graphStore.completeTask({
+      runId, projectId: graph.projectId, taskId: "task_research_a", attempt: 1,
+      outputs: [{ contractId: "research_a", artifactRef: "artifact:research-a", sha256: sha }],
+      completedAt: at
+    }), /no passing evidence/);
+  });
+});
+
 test("scheduler snapshot is deterministic, read-only, and reports expired leases without reclaiming them", async () => {
   await withGraph(async (graphStore, runId, graph) => {
     await graphStore.create(graph);
@@ -402,7 +432,7 @@ test("verification failure can be retried, but attempt and output budgets remain
     await verifyTask(graphStore, runId, "task_research_a", "criterion_research_a", 2);
     await graphStore.completeTask({
       runId, projectId: graph.projectId, taskId: "task_research_a", attempt: 2,
-      outputs: [{ contractId: "research_a", artifactRef: "artifact:research-a-v2", sha256: sha }],
+      outputs: [{ contractId: "research_a", artifactRef: "artifact:research-a", sha256: sha }],
       completedAt: at
     });
     const state = await graphStore.read(runId, graph.projectId);
@@ -594,5 +624,82 @@ test("a task cannot be requeued from a verifying state without failed evidence o
       }),
       /Only a failed task/
     );
+  });
+});
+
+test("scheduler recovery replays stable dispatch identities and handles expired lease budgets", async () => {
+  await withGraph(async (graphStore, runId, graph) => {
+    await graphStore.create(graph);
+    await approveAndStartProject(graphStore, runId, graph.projectId);
+    await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_research_01", startedAt: at });
+    const scheduler = new ProjectExecutionScheduler(graphStore);
+    const first = await scheduler.recoverAndClaim({
+      runId, projectId: graph.projectId, workerId: "scheduler-worker-a", now: at, leaseDurationMs: 1000
+    });
+    assert.equal(first.dispatchCandidates.length, 2);
+    const restarted = new ProjectExecutionScheduler(graphStore);
+    const replayed = await restarted.recoverAndClaim({
+      runId, projectId: graph.projectId, workerId: "scheduler-worker-b", now: at, leaseDurationMs: 1000
+    });
+    assert.deepEqual(replayed.dispatchCandidates.map((item) => item.dispatchId), first.dispatchCandidates.map((item) => item.dispatchId));
+    assert.ok(replayed.dispatchCandidates.every((item) => item.workerId === "scheduler-worker-a" && item.attempt === 1));
+
+    const reclaimed = await restarted.recoverAndClaim({
+      runId, projectId: graph.projectId, workerId: "scheduler-worker-b",
+      now: "2026-12-30T12:00:02.000Z", leaseDurationMs: 1000
+    });
+    assert.deepEqual(reclaimed.recoveredExpiredTaskIds.sort(), ["task_research_a", "task_research_b"]);
+    assert.ok(reclaimed.dispatchCandidates.every((item) => item.attempt === 2));
+    const exhausted = await restarted.recoverAndClaim({
+      runId, projectId: graph.projectId, workerId: "scheduler-worker-c",
+      now: "2026-12-30T12:00:04.000Z", leaseDurationMs: 1000
+    });
+    assert.deepEqual(exhausted.exhaustedExpiredTaskIds.sort(), ["task_research_a", "task_research_b"]);
+    assert.deepEqual(exhausted.dispatchCandidates, []);
+    assert.deepEqual((await graphStore.read(runId, graph.projectId))?.tasks.map((task) => task.status).sort(), ["failed", "failed", "pending"]);
+  });
+});
+
+test("scheduler never implicitly claims Forge tasks", async () => {
+  await withGraph(async (graphStore, runId, graph) => {
+    const guardedGraph = projectExecutionGraphSchema.parse({
+      ...graph,
+      tasks: graph.tasks.map((task) => task.taskId === "task_research_a"
+        ? { ...task, executionTarget: "forge" }
+        : task)
+    });
+    await graphStore.create(guardedGraph);
+    await approveAndStartProject(graphStore, runId, guardedGraph.projectId);
+    await graphStore.startPhase({ runId, projectId: guardedGraph.projectId, phaseId: "phase_research_01", startedAt: at });
+    const result = await new ProjectExecutionScheduler(graphStore).recoverAndClaim({
+      runId, projectId: guardedGraph.projectId, workerId: "scheduler-worker", now: at, leaseDurationMs: 1000
+    });
+    assert.deepEqual(result.dispatchCandidates.map((item) => item.taskId), ["task_research_b"]);
+    assert.deepEqual(result.authorizationRequiredTaskIds, ["task_research_a"]);
+    assert.equal((await graphStore.read(runId, guardedGraph.projectId))?.tasks.find((task) => task.taskId === "task_research_a")?.status, "pending");
+  });
+});
+
+test("concurrent scheduler instances converge on the same durable claims and dispatch IDs", async () => {
+  await withGraph(async (graphStore, runId, graph) => {
+    await graphStore.create(graph);
+    await approveAndStartProject(graphStore, runId, graph.projectId);
+    await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_research_01", startedAt: at });
+    const left = new ProjectExecutionScheduler(graphStore);
+    const right = new ProjectExecutionScheduler(graphStore);
+    const input = { runId, projectId: graph.projectId, now: at, leaseDurationMs: 1000 };
+    const results = await Promise.all([
+      left.recoverAndClaim({ ...input, workerId: "scheduler-left" }),
+      right.recoverAndClaim({ ...input, workerId: "scheduler-right" })
+    ]);
+    assert.deepEqual(
+      results[0]!.dispatchCandidates.map((item) => item.dispatchId).sort(),
+      results[1]!.dispatchCandidates.map((item) => item.dispatchId).sort()
+    );
+    const state = await graphStore.read(runId, graph.projectId);
+    assert.equal(state?.tasks.filter((task) => task.status === "running").length, 2);
+    assert.ok(state?.tasks.filter((task) => task.status === "running").every((task) =>
+      task.attemptCount === 1 && (task.workerId === "scheduler-left" || task.workerId === "scheduler-right")
+    ));
   });
 });

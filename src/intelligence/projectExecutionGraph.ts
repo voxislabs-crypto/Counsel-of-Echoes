@@ -34,6 +34,8 @@ export type ProjectVerificationRecord = {
   note: string;
   verifier: string;
   verifiedAt: string;
+  trusted: boolean;
+  outputContractId: string | null;
 };
 
 export type ProjectExecutionState = {
@@ -292,7 +294,46 @@ export class ProjectExecutionGraphStore {
       evidenceSha256: input.evidenceSha256,
       note: input.note,
       verifier: input.verifier,
-      verifiedAt: input.verifiedAt
+      verifiedAt: input.verifiedAt,
+      trust: "legacy",
+      outputContractId: null
+    });
+  }
+
+  /**
+   * Trusted server-composition entry point. Never expose this method directly
+   * to untrusted HTTP input; the verifier identity must come from composition.
+   */
+  async recordTrustedVerification(input: {
+    runId: string;
+    projectId: string;
+    ownerKind: "task";
+    ownerId: string;
+    criterionId: string;
+    attempt: number;
+    result: "passed" | "failed" | "blocked";
+    evidenceRef: string;
+    evidenceSha256: string;
+    note: string;
+    verifier: string;
+    verifiedAt: string;
+    outputContractId: string;
+    actionId?: string;
+  }): Promise<ProjectExecutionState> {
+    return this.transition(input, {
+      kind: "verification_recorded",
+      ownerKind: input.ownerKind,
+      ownerId: input.ownerId,
+      criterionId: input.criterionId,
+      attempt: input.attempt,
+      result: input.result,
+      evidenceRef: input.evidenceRef,
+      evidenceSha256: input.evidenceSha256,
+      note: input.note,
+      verifier: input.verifier,
+      verifiedAt: input.verifiedAt,
+      trust: "trusted",
+      outputContractId: input.outputContractId
     });
   }
 
@@ -803,7 +844,9 @@ function applyProjectTransition(state: ProjectExecutionState, transition: Transi
         evidenceSha256: transition.evidenceSha256,
         note: transition.note,
         verifier: transition.verifier,
-        verifiedAt: transition.verifiedAt
+        verifiedAt: transition.verifiedAt,
+        trusted: transition.trust === "trusted",
+        outputContractId: transition.outputContractId
       });
       return;
     }
@@ -822,7 +865,13 @@ function applyProjectTransition(state: ProjectExecutionState, transition: Transi
           item.ownerKind === "task" && item.ownerId === transition.taskId &&
           item.criterionId === criterion.criterionId && item.attempt === transition.attempt
         );
-        if (!evidence || evidence.result !== "passed") {
+        if (!evidence || evidence.result !== "passed" || !evidence.trusted ||
+            !evidence.outputContractId ||
+            !transition.outputs.some((output) =>
+              output.contractId === evidence.outputContractId &&
+              output.artifactRef === evidence.evidenceRef &&
+              output.sha256.toLowerCase() === evidence.evidenceSha256.toLowerCase()
+            )) {
           throw new Error(`Task cannot close: required acceptance criterion ${criterion.criterionId} has no passing evidence for this attempt.`);
         }
       }

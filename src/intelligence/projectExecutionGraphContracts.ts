@@ -309,7 +309,9 @@ export const projectExecutionTransitionSchema = z.discriminatedUnion("kind", [
     evidenceSha256: z.string().regex(/^[a-f0-9]{64}$/i),
     note: shortText(2000),
     verifier: shortText(160),
-    verifiedAt: z.string().datetime()
+    verifiedAt: z.string().datetime(),
+    trust: z.enum(["legacy", "trusted"]).default("legacy"),
+    outputContractId: shortText(120).nullable().default(null)
   }).strict(),
   z.object({
     kind: z.literal("task_completed"),
