@@ -503,6 +503,23 @@ export class ProjectExecutionGraphStore {
     });
   }
 
+  async reopenPhase(input: {
+    runId: string;
+    projectId: string;
+    phaseId: string;
+    reviewId: string;
+    reopenedAt: string;
+    actionId?: string;
+  }): Promise<ProjectExecutionState> {
+    const state = await this.requireState(input.runId, input.projectId);
+    return this.transition(input, {
+      kind: "phase_reopened",
+      phaseId: input.phaseId,
+      reviewId: input.reviewId,
+      reopenedAt: input.reopenedAt
+    }, state.version);
+  }
+
   async completeProject(input: {
     runId: string;
     projectId: string;
@@ -670,6 +687,13 @@ export class ProjectExecutionGraphStore {
         if (review.scopeId !== state.scopeId || !state.phases.some((phase) => phase.phaseId === review.phaseId)) {
           throw new Error("Persisted milestone review at event " + event.seq + " does not match its project scope or phase.");
         }
+        if (review.expectedGraphVersion !== state.version) {
+          throw new Error("Persisted milestone review at event " + event.seq + " targets a stale project graph version.");
+        }
+        if (review.decision !== "accept" && state.graph.phases.some((phase) =>
+          phase.dependsOnPhaseIds.includes(review.phaseId) && state.phases.find((runtime) => runtime.phaseId === phase.phaseId)?.status !== "pending")) {
+          throw new Error("Persisted milestone rejection/change request arrived after dependent phase execution had started.");
+        }
         state.milestoneReviews.push(review);
         continue;
       }
@@ -758,7 +782,7 @@ export function getProjectScheduleSnapshot(
     throw new Error("Schedule evaluation time must be a valid timestamp.");
   }
   const completedPhases = new Set(state.phases
-    .filter((phase) => phase.status === "completed")
+    .filter((phase) => phase.status === "completed" && latestMilestoneReview(state, phase.phaseId)?.decision === "accept")
     .map((phase) => phase.phaseId));
   const startablePhases = state.status === "running"
     ? state.graph.phases
@@ -874,7 +898,9 @@ function applyProjectTransition(state: ProjectExecutionState, transition: Transi
       const phase = requirePhase(state, transition.phaseId);
       if (phase.status !== "pending") throw new Error("Only a pending phase can be started.");
       const definition = state.graph.phases.find((item) => item.phaseId === transition.phaseId)!;
-      const completed = new Set(state.phases.filter((item) => item.status === "completed").map((item) => item.phaseId));
+      const completed = new Set(state.phases
+        .filter((item) => item.status === "completed" && latestMilestoneReview(state, item.phaseId)?.decision === "accept")
+        .map((item) => item.phaseId));
       if (!definition.dependsOnPhaseIds.every((dependency) => completed.has(dependency))) {
         throw new Error("Phase cannot start before all prerequisite phases are complete.");
       }
@@ -1066,13 +1092,54 @@ function applyProjectTransition(state: ProjectExecutionState, transition: Transi
       phase.evidenceRefs = [...transition.evidenceRefs];
       return;
     }
+    case "phase_reopened": {
+      assertProjectRunning(state);
+      const phase = requirePhase(state, transition.phaseId);
+      if (phase.status !== "completed") throw new Error("Only a completed phase can be reopened for rework.");
+      const review = latestMilestoneReview(state, transition.phaseId);
+      if (!review || review.reviewId !== transition.reviewId || review.expectedGraphVersion !== state.version ||
+          (review.decision !== "reject" && review.decision !== "request_changes")) {
+        throw new Error("Phase rework must reference the latest reject or request-changes review for the current completed phase version.");
+      }
+      if (state.graph.phases.some((definition) => definition.dependsOnPhaseIds.includes(transition.phaseId) &&
+          state.phases.find((runtime) => runtime.phaseId === definition.phaseId)?.status !== "pending")) {
+        throw new Error("Phase cannot be reopened after a dependent phase has started.");
+      }
+      const definitions = state.graph.tasks.filter((task) => task.phaseId === transition.phaseId);
+      const runtimes = state.tasks.filter((task) => definitions.some((definition) => definition.taskId === task.taskId));
+      if (runtimes.some((task) => task.attemptCount >= definitions.find((definition) => definition.taskId === task.taskId)!.budgets.maxAttempts)) {
+        throw new Error("Phase cannot be reopened because at least one task has exhausted its approved attempt budget.");
+      }
+      for (const task of runtimes) {
+        if (task.status === "running" || task.status === "verifying") throw new Error("Phase cannot be reopened while a task has an active lease or verification.");
+      }
+      phase.status = "active";
+      phase.startedAt = transition.reopenedAt;
+      phase.completedAt = null;
+      phase.evidenceRefs = [];
+      for (const task of runtimes) {
+        task.status = "pending";
+        task.workerId = null;
+        task.leaseExpiresAt = null;
+        task.startedAt = null;
+        task.completedAt = null;
+        task.failureReason = null;
+        task.outputs = [];
+      }
+      state.verifications = state.verifications.filter((record) => record.ownerId !== transition.phaseId &&
+        !(record.ownerKind === "task" && definitions.some((definition) => definition.taskId === record.ownerId)));
+      return;
+    }
     case "project_completed": {
       assertProjectRunning(state);
       if (state.phases.some((phase) => phase.status === "active") || state.tasks.some((task) => task.status === "running" || task.status === "verifying")) {
         throw new Error("Project cannot close while a phase or task is still active.");
       }
       const requiredPhases = state.graph.phases.filter((phase) => phase.required);
-      if (requiredPhases.some((phase) => state.phases.find((item) => item.phaseId === phase.phaseId)?.status !== "completed")) {
+      if (requiredPhases.some((phase) => {
+        const runtime = state.phases.find((item) => item.phaseId === phase.phaseId);
+        return runtime?.status !== "completed" || latestMilestoneReview(state, phase.phaseId)?.decision !== "accept";
+      })) {
         throw new Error("Project cannot close until every required phase is completed.");
       }
       state.status = "completed";
@@ -1100,6 +1167,13 @@ function applyProjectTransition(state: ProjectExecutionState, transition: Transi
 
 function assertProjectRunning(state: ProjectExecutionState): void {
   if (state.status !== "running") throw new Error("Project is not in the running state.");
+}
+
+function latestMilestoneReview(state: ProjectExecutionState, phaseId: string): ProjectMilestoneReview | undefined {
+  for (let index = state.milestoneReviews.length - 1; index >= 0; index -= 1) {
+    if (state.milestoneReviews[index].phaseId === phaseId) return state.milestoneReviews[index];
+  }
+  return undefined;
 }
 
 function requirePhase(state: ProjectExecutionState, phaseId: string): ProjectExecutionState["phases"][number] {
@@ -1131,6 +1205,7 @@ function transitionRecordedAt(transition: Transition): string {
     case "task_failed": return transition.failedAt;
     case "task_retry_queued": return transition.queuedAt;
     case "phase_completed": return transition.completedAt;
+    case "phase_reopened": return transition.reopenedAt;
     case "project_completed": return transition.completedAt;
     case "project_cancelled": return transition.cancelledAt;
     default: {

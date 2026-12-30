@@ -327,6 +327,7 @@ export const projectExecutionTransitionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("task_failed"), taskId: id, attempt: z.number().int().positive().max(10), reason: shortText(2000), failedAt: z.string().datetime() }).strict(),
   z.object({ kind: z.literal("task_retry_queued"), taskId: id, reason: shortText(1000), queuedAt: z.string().datetime() }).strict(),
   z.object({ kind: z.literal("phase_completed"), phaseId: id, completedAt: z.string().datetime(), evidenceRefs: z.array(shortText(500)).max(100) }).strict(),
+  z.object({ kind: z.literal("phase_reopened"), phaseId: id, reviewId: id, reopenedAt: z.string().datetime() }).strict(),
   z.object({ kind: z.literal("project_completed"), completedAt: z.string().datetime() }).strict(),
   z.object({ kind: z.literal("project_cancelled"), reason: shortText(1000), cancelledAt: z.string().datetime() }).strict()
 ]);

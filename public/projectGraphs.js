@@ -192,6 +192,35 @@ export function mountProjectGraphs() {
     }
   }
 
+  async function reopenMilestoneForRework(phaseId, reviewId) {
+    if (busy || !current) return;
+    if (!window.confirm("Reopen this phase for rework? Existing task attempts and review history will be retained; another attempt must fit the approved budgets.")) return;
+    setBusy(true, "Reopening phase for controlled rework...");
+    try {
+      const sessionResponse = await fetch("/api/auth/session", { cache: "no-store" });
+      const session = await sessionResponse.json().catch(() => ({}));
+      if (!sessionResponse.ok || typeof session.csrfToken !== "string") throw new Error(session.message ?? "A local review session could not be established.");
+      const response = await fetch(
+        `/api/project-graphs/${encodeURIComponent(current.runId)}/${encodeURIComponent(current.projectId)}/milestones/${encodeURIComponent(phaseId)}/rework`,
+        { method: "POST", headers: { "Content-Type": "application/json", "X-COE-CSRF": session.csrfToken },
+          body: JSON.stringify({ reviewId, expectedGraphVersion: current.version }) }
+      );
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message ?? "Phase rework could not be started.");
+      const refresh = await fetch(`/api/project-graphs/${encodeURIComponent(current.runId)}/${encodeURIComponent(current.projectId)}`);
+      const refreshed = await refresh.json().catch(() => ({}));
+      if (!refresh.ok) throw new Error(refreshed.message ?? "Phase reopened, but the project projection could not be refreshed.");
+      current = refreshed.project;
+      remember(current);
+      renderProject(current);
+      setStatus("Phase reopened for rework. Prior events remain in RunStore; task attempt budgets were preserved.", false);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Phase rework could not be started.", true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function renderClarifications(data) {
     result.replaceChildren();
     const card = make("section", "project-clarifications");
@@ -286,7 +315,7 @@ export function mountProjectGraphs() {
         card.append(make("p", "project-task-meta", `${latestReview.decision.replaceAll("_", " ")} · ${latestReview.reviewerUserId} · ${latestReview.recordedAt}`));
         if (latestReview.comment) card.append(make("p", "project-description", latestReview.comment));
       }
-      if (phaseState?.status === "completed") {
+      if (phaseState?.status === "completed" && latestReview?.decision !== "accept") {
         const reviewPanel = make("div", "project-milestone-review");
         reviewPanel.append(make("h4", "", latestReview?.decision === "accept" ? "Accepted milestone" : "Review completed phase"));
         const comment = make("textarea", "project-review-comment");
@@ -301,6 +330,12 @@ export function mountProjectGraphs() {
           actions.append(button);
         }
         reviewPanel.append(comment, actions);
+        if (latestReview && (latestReview.decision === "reject" || latestReview.decision === "request_changes")) {
+          const rework = make("button", "ghost-button", "Reopen for rework");
+          rework.type = "button";
+          rework.addEventListener("click", () => void reopenMilestoneForRework(phase.phaseId, latestReview.reviewId));
+          reviewPanel.append(rework);
+        }
         card.append(reviewPanel);
       }
       result.append(card);

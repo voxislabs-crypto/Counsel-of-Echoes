@@ -65,6 +65,41 @@ async function withGraph(callback: (
   }
 }
 
+async function appendMilestoneReview(input: {
+  board: RunStoreBlackboardAdapter;
+  runId: string;
+  projectId: string;
+  scopeId: string;
+  phaseId: string;
+  expectedGraphVersion: number;
+  reviewId: string;
+  decision: "accept" | "reject" | "request_changes";
+  comment?: string;
+}): Promise<void> {
+  const head = await input.board.readEvents({ runId: input.runId, afterSeq: -1, limit: 500 });
+  await input.board.append({
+    runId: input.runId,
+    expectedLastSeq: head.cursor.seq,
+    idempotencyKey: `project-milestone-review:${input.reviewId}`,
+    event: {
+      type: "collaboration.project.milestone.review.recorded",
+      payload: {
+        schemaVersion: 1,
+        reviewId: input.reviewId,
+        projectId: input.projectId,
+        scopeId: input.scopeId,
+        phaseId: input.phaseId,
+        expectedGraphVersion: input.expectedGraphVersion,
+        decision: input.decision,
+        reviewerUserId: "local-user",
+        reviewerSessionId: "123e4567-e89b-42d3-a456-426614174000",
+        comment: input.comment ?? "",
+        recordedAt: at
+      }
+    }
+  });
+}
+
 function makeGraph(runId: string): ProjectExecutionGraph {
   return projectExecutionGraphSchema.parse({
     schemaVersion: 1,
@@ -263,7 +298,7 @@ test("graph validation rejects cyclic phase dependencies and missing task refere
 });
 
 test("a multi-phase project persists, gates dependencies, requires verification, and replays", async () => {
-  await withGraph(async (graphStore, runId, graph, artifacts) => {
+  await withGraph(async (graphStore, runId, graph, artifacts, _ledger, _policy, board) => {
     const created = await graphStore.create(graph);
     assert.equal(created.status, "proposed");
     assert.equal(created.version, 1);
@@ -326,6 +361,16 @@ test("a multi-phase project persists, gates dependencies, requires verification,
       runId, projectId: graph.projectId, phaseId: "phase_research_01",
       evidenceRefs: [researchA.artifactRef, researchB.artifactRef, "artifact:research-gate"], completedAt: at
     });
+    const researchComplete = await graphStore.read(runId, graph.projectId);
+    assert.ok(researchComplete);
+    assert.deepEqual(getProjectScheduleSnapshot(researchComplete, at).startablePhases, []);
+    await assert.rejects(
+      () => graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_synthesis_01", startedAt: at }),
+      /prerequisite phases/
+    );
+    await appendMilestoneReview({ board, runId, projectId: graph.projectId, scopeId: graph.scopeId,
+      phaseId: "phase_research_01", expectedGraphVersion: researchComplete.version,
+      reviewId: "review_research_accept_01", decision: "accept" });
 
     await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_synthesis_01", startedAt: at });
     assert.deepEqual((await graphStore.readyTasks(runId, graph.projectId)).map((item) => item.taskId), ["task_synthesis_a"]);
@@ -343,6 +388,31 @@ test("a multi-phase project persists, gates dependencies, requires verification,
       runId, projectId: graph.projectId, phaseId: "phase_synthesis_01",
       evidenceRefs: [synthesis.artifactRef], completedAt: at
     });
+    const synthesisComplete = await graphStore.read(runId, graph.projectId);
+    assert.ok(synthesisComplete);
+    await appendMilestoneReview({ board, runId, projectId: graph.projectId, scopeId: graph.scopeId,
+      phaseId: "phase_synthesis_01", expectedGraphVersion: synthesisComplete.version,
+      reviewId: "review_synthesis_changes_01", decision: "request_changes", comment: "Add the missing validation comparison." });
+    const reviewPending = await graphStore.read(runId, graph.projectId);
+    assert.ok(reviewPending);
+    assert.deepEqual(getProjectScheduleSnapshot(reviewPending, at).startablePhases, []);
+    const reopened = await graphStore.reopenPhase({ runId, projectId: graph.projectId, phaseId: "phase_synthesis_01",
+      reviewId: "review_synthesis_changes_01", reopenedAt: at, actionId: "reopen-synthesis-test" });
+    assert.equal(reopened.phases.find((phase) => phase.phaseId === "phase_synthesis_01")?.status, "active");
+    assert.equal(reopened.tasks.find((task) => task.taskId === "task_synthesis_a")?.attemptCount, 1);
+    assert.equal(reopened.tasks.find((task) => task.taskId === "task_synthesis_a")?.status, "pending");
+    await graphStore.startTask({ runId, projectId: graph.projectId, taskId: "task_synthesis_a", workerId: "synthesis-rework-worker",
+      startedAt: at, leaseDurationMs: 30000 });
+    const revisedSynthesis = await verifyTask(graphStore, runId, "task_synthesis_a", "criterion_synthesis", 2, artifacts);
+    await graphStore.completeTask({ runId, projectId: graph.projectId, taskId: "task_synthesis_a", attempt: 2,
+      outputs: [{ contractId: "final_synthesis", artifactRef: revisedSynthesis.artifactRef, sha256: revisedSynthesis.sha256 }], completedAt: at });
+    await graphStore.completePhase({ runId, projectId: graph.projectId, phaseId: "phase_synthesis_01",
+      evidenceRefs: [revisedSynthesis.artifactRef], completedAt: at });
+    const resubmitted = await graphStore.read(runId, graph.projectId);
+    assert.ok(resubmitted);
+    await appendMilestoneReview({ board, runId, projectId: graph.projectId, scopeId: graph.scopeId,
+      phaseId: "phase_synthesis_01", expectedGraphVersion: resubmitted.version,
+      reviewId: "review_synthesis_accept_02", decision: "accept" });
     const completed = await graphStore.completeProject({ runId, projectId: graph.projectId, completedAt: at });
     assert.equal(completed.status, "completed");
     assert.equal(completed.phases.every((phase) => phase.status === "completed"), true);

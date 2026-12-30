@@ -871,6 +871,12 @@ export function createApp({
         response.status(409).json({ message: "Only a completed phase can receive a milestone review." });
         return;
       }
+      if (decision !== "accept" && state.graph.phases.some((dependent) =>
+        dependent.dependsOnPhaseIds.includes(phase.phaseId) &&
+        state.phases.find((runtime) => runtime.phaseId === dependent.phaseId)?.status !== "pending")) {
+        response.status(409).json({ message: "A completed phase cannot be rejected or reopened after dependent phase execution has started." });
+        return;
+      }
       const review = {
         schemaVersion: 1 as const,
         reviewId: randomUUID(),
@@ -899,6 +905,53 @@ export function createApp({
     } catch (error) {
       const message = errorMessage(error, "Milestone review could not be recorded.");
       const status = message.startsWith("Unknown run:") ? 404 : 409;
+      response.status(status).json({ message });
+    }
+  });
+
+  app.post("/api/project-graphs/:runId/:projectId/milestones/:phaseId/rework", async (request, response) => {
+    const identity = sessionAuthority.resolve(readCookie(request.headers.cookie, "coe_session"));
+    if (!identity || !sessionAuthority.verifyCsrf(identity, request.get("x-coe-csrf"))) {
+      response.status(401).json({ message: "A valid local session and session-bound CSRF token are required." });
+      return;
+    }
+    if (!(blackboard instanceof RunStoreBlackboardAdapter)) {
+      response.status(503).json({ message: "Blackboard runtime is unavailable." });
+      return;
+    }
+    const { reviewId, expectedGraphVersion } = request.body ?? {};
+    if (typeof reviewId !== "string" || !reviewId.trim() || !Number.isInteger(expectedGraphVersion) || expectedGraphVersion < 1) {
+      response.status(400).json({ message: "A reviewId and positive expectedGraphVersion are required." });
+      return;
+    }
+    try {
+      const graphStore = projectExecutionRuntime?.graphStore ?? new ProjectExecutionGraphStore(blackboard);
+      const state = await graphStore.read(request.params.runId, request.params.projectId);
+      if (!state) {
+        response.status(404).json({ message: "Project graph not found." });
+        return;
+      }
+      if (state.version !== expectedGraphVersion) {
+        response.status(409).json({ message: "Project graph changed; refresh before reopening the phase.", currentVersion: state.version });
+        return;
+      }
+      const latestReview = [...state.milestoneReviews].reverse().find((review) => review.phaseId === request.params.phaseId);
+      if (!latestReview || latestReview.reviewId !== reviewId || (latestReview.decision !== "reject" && latestReview.decision !== "request_changes")) {
+        response.status(409).json({ message: "Rework must reference the latest reject or request-changes review." });
+        return;
+      }
+      const updated = await graphStore.reopenPhase({
+        runId: request.params.runId,
+        projectId: request.params.projectId,
+        phaseId: request.params.phaseId,
+        reviewId,
+        reopenedAt: new Date().toISOString(),
+        actionId: `milestone-rework:${reviewId}:${identity.sessionId}`
+      });
+      response.status(200).json({ phase: updated.phases.find((phase) => phase.phaseId === request.params.phaseId), version: updated.version });
+    } catch (error) {
+      const message = errorMessage(error, "Phase could not be reopened for rework.");
+      const status = message.startsWith("Unknown ") ? 404 : 409;
       response.status(status).json({ message });
     }
   });
