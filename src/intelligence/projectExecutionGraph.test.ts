@@ -139,6 +139,7 @@ function makeGraph(runId: string): ProjectExecutionGraph {
         inputArtifactRefs: [],
         outputContracts: [{ contractId: "research_a", description: "Cited evidence packet", required: true }],
         acceptanceCriterionIds: ["criterion_research_a"],
+        category: "research",
         executionTarget: "council",
         priority: 80,
         required: true,
@@ -155,6 +156,7 @@ function makeGraph(runId: string): ProjectExecutionGraph {
         inputArtifactRefs: [],
         outputContracts: [{ contractId: "research_b", description: "Independent evidence packet", required: true }],
         acceptanceCriterionIds: ["criterion_research_b"],
+        category: "research",
         executionTarget: "council",
         priority: 60,
         required: true,
@@ -171,6 +173,7 @@ function makeGraph(runId: string): ProjectExecutionGraph {
         inputArtifactRefs: ["artifact:research_a", "artifact:research_b"],
         outputContracts: [{ contractId: "final_synthesis", description: "Decision-ready synthesis", required: true }],
         acceptanceCriterionIds: ["criterion_synthesis"],
+        category: "research",
         executionTarget: "council",
         priority: 90,
         required: true,
@@ -849,6 +852,7 @@ test("scheduler fails closed when policy is disabled and records the authorizati
       policyId: disabledPolicy.policyId, policyVersion: disabledPolicy.version
     });
     assert.equal(recorded?.outcome, "human_authorization_required");
+    assert.equal(recorded?.category, "research");
     assert.ok(recorded?.reasonCodes.includes("policy_disabled"));
   });
 });
@@ -912,4 +916,18 @@ test("concurrent scheduler instances converge on the same durable claims and dis
       task.attemptCount === 1 && (task.workerId === "scheduler-left" || task.workerId === "scheduler-right")
     ));
   });
+});
+
+
+test("legacy graph tasks without a category normalize to unclassified and unknown categories fail closed", () => {
+  const graph = makeGraph("run_category_contract");
+  const legacy = projectExecutionGraphSchema.parse({
+    ...graph,
+    tasks: graph.tasks.map(({ category: _category, ...task }) => task)
+  });
+  assert.ok(legacy.tasks.every((task) => task.category === "unclassified"));
+  assert.throws(() => projectExecutionGraphSchema.parse({
+    ...graph,
+    tasks: graph.tasks.map((task, index) => index === 0 ? { ...task, category: "not-a-category" } : task)
+  }));
 });

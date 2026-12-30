@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { projectAutonomyActionCategorySchema } from "./projectAutonomyPolicy.js";
 
 const id = z.string().trim().min(8).max(160);
 const shortText = (max = 2000) => z.string().trim().min(1).max(max);
@@ -61,6 +62,7 @@ export const projectTaskSchema = z.object({
   phaseId: id,
   title: shortText(160),
   description: shortText(4000),
+  category: projectAutonomyActionCategorySchema.default("unclassified"),
   dependsOnTaskIds: z.array(id).max(100),
   requiredCapabilities: z.array(projectCapabilitySchema).max(12),
   resources: z.array(projectResourceRequirementSchema).max(20),

@@ -57,6 +57,7 @@ class StructuredGraphPlanner extends MockProvider {
           verificationMethod: "artifact_integrity",
           required: true
         }],
+        category: "research",
         recommendedTarget: "council",
         priority: 80,
         required: true

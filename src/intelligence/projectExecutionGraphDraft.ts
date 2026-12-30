@@ -6,6 +6,7 @@ import {
   type ProjectExecutionGraph,
   type ProjectTask
 } from "./projectExecutionGraphContracts.js";
+import { projectAutonomyActionCategorySchema } from "./projectAutonomyPolicy.js";
 
 const logicalKey = z.string().trim().min(1).max(80).regex(
   /^[a-zA-Z][a-zA-Z0-9_-]*$/,
@@ -66,6 +67,7 @@ export const projectGraphTaskDraftSchema = z.object({
   phaseKey: logicalKey,
   title: text(160),
   description: text(4000),
+  category: projectAutonomyActionCategorySchema,
   dependsOnTaskKeys: uniqueStrings(logicalKey, 100),
   requiredCapabilities: uniqueStrings(z.enum([
     "reasoning",
@@ -302,6 +304,7 @@ export function compileProjectExecutionGraphDraft(
     phaseId: phaseIds.get(task.phaseKey)!,
     title: task.title,
     description: task.description,
+    category: task.category,
     dependsOnTaskIds: task.dependsOnTaskKeys.map((key) => taskIds.get(key)!),
     requiredCapabilities: [...task.requiredCapabilities],
     resources: task.resources.map((item) => ({ ...item })),

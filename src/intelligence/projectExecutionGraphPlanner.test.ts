@@ -58,6 +58,7 @@ function makeDraft(blockingClarifications: string[] = []): ProjectExecutionGraph
         verificationMethod: "artifact_integrity",
         required: true
       }],
+      category: "research",
       recommendedTarget: "council",
       priority: 80,
       required: true

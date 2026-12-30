@@ -49,6 +49,7 @@ const draft: ProjectExecutionGraphDraft = projectExecutionGraphDraftSchema.parse
         verificationMethod: "independent_review",
         required: true
       }],
+      category: "research",
       recommendedTarget: "council",
       priority: 90,
       required: true
@@ -69,6 +70,7 @@ const draft: ProjectExecutionGraphDraft = projectExecutionGraphDraftSchema.parse
         verificationMethod: "independent_review",
         required: true
       }],
+      category: "research",
       recommendedTarget: "council",
       priority: 70,
       required: true
@@ -89,6 +91,7 @@ const draft: ProjectExecutionGraphDraft = projectExecutionGraphDraftSchema.parse
         verificationMethod: "artifact_integrity",
         required: true
       }],
+      category: "research",
       recommendedTarget: "council",
       priority: 100,
       required: true
@@ -258,4 +261,14 @@ test("optional open questions survive compilation and are not mistaken for block
   if (result.status === "ready") {
     assert.deepEqual(result.graph.openQuestions, ["Can an additional browser smoke check improve confidence?"]);
   }
+});
+
+test("new project graph drafts require an explicit valid autonomy category", () => {
+  const { category: _category, ...unclassified } = draft.tasks[0]!;
+  assert.throws(() => projectExecutionGraphDraftSchema.parse({
+    ...draft, tasks: [unclassified, ...draft.tasks.slice(1)]
+  }));
+  assert.throws(() => projectExecutionGraphDraftSchema.parse({
+    ...draft, tasks: [{ ...draft.tasks[0]!, category: "unknown" }, ...draft.tasks.slice(1)]
+  }));
 });

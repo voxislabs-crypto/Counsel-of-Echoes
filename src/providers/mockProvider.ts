@@ -133,6 +133,7 @@ export class MockProvider implements CouncilProvider {
           verificationMethod: "independent_review",
           required: true
         }],
+        category: "research",
         recommendedTarget: "council",
         priority: 80,
         required: true

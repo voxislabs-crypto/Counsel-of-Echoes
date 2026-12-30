@@ -78,6 +78,7 @@ test("policy decisions are appended to authoritative run history before caller p
     assert.equal(event?.type, "collaboration.project.autonomy.decision.recorded");
     assert.ok(event && validateCollaborationEventPayload(event.type, event.payload));
     assert.equal((event?.payload.decision as { policyVersion: number }).policyVersion, 1);
+    assert.equal((event?.payload.decision as { category: string }).category, action.category);
   });
 });
 

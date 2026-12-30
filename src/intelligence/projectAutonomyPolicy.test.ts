@@ -102,3 +102,24 @@ test("policy decisions carry the exact policy version and action identity", () =
   assert.equal(decision.policyId, policy.policyId);
   assert.equal(decision.policyVersion, policy.version);
 });
+
+
+test("unclassified and high-impact categories cannot be auto-approved", () => {
+  for (const category of ["unclassified", "architecture", "dependency_change", "deployment", "destructive_operation", "sensitive_data", "permission_change", "external_action"] as const) {
+    const decision = evaluateProjectAutonomy({
+      policy,
+      action: { ...baseAction, category },
+      decidedAt: at
+    });
+    assert.equal(decision.outcome, "human_authorization_required", category);
+    assert.ok(decision.reasonCodes.includes("category_not_auto_approved"), category);
+    assert.equal(decision.category, category);
+  }
+});
+
+test("unclassified cannot be added to the trusted auto-approval allowlist", () => {
+  assert.throws(() => projectAutonomyPolicySchema.parse({
+    ...policy,
+    autoApproveCategories: [...policy.autoApproveCategories, "unclassified"]
+  }));
+});

@@ -79,6 +79,7 @@ function makeGraph(runId: string): ProjectExecutionGraph {
         required: true
       }],
       acceptanceCriterionIds: ["criterion_delivery_01"],
+      category: "research",
       executionTarget: "council",
       priority: 80,
       required: true,

@@ -93,6 +93,7 @@ export type ReadyProjectTask = {
   taskId: string;
   phaseId: string;
   priority: number;
+  category: ProjectTask["category"];
   executionTarget: ProjectTask["executionTarget"];
   requiredCapabilities: ProjectTask["requiredCapabilities"];
   resourceRequirements: ProjectTask["resources"];
@@ -854,6 +855,7 @@ export function getReadyProjectTasks(state: ProjectExecutionState): ReadyProject
     taskId: task.taskId,
     phaseId: task.phaseId,
     priority: task.priority,
+    category: task.category,
     executionTarget: task.executionTarget,
     requiredCapabilities: [...task.requiredCapabilities],
     resourceRequirements: task.resources.map((resource) => ({ ...resource }))

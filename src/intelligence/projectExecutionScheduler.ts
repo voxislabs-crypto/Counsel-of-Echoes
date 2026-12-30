@@ -121,7 +121,7 @@ export class ProjectExecutionScheduler {
           policy: this.autonomyPolicy,
           action: {
             actionId,
-            category: "investigation",
+            category: candidate.category,
             withinApprovedScope: true,
             withinApprovedBudget: true,
             reversible: true,
@@ -187,7 +187,7 @@ export class ProjectExecutionScheduler {
           policyId: this.autonomyPolicy.policyId,
           policyVersion: this.autonomyPolicy.version
         });
-        if (authorization?.outcome !== "auto_approved") {
+        if (authorization?.outcome !== "auto_approved" || authorization.category !== definition.category) {
           authorizationRequiredTaskIds.add(runtime.taskId);
           continue;
         }

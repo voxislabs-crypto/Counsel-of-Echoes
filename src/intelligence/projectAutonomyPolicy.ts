@@ -1,13 +1,19 @@
 import { z } from "zod";
 
 export const projectAutonomyActionCategorySchema = z.enum([
+  "unclassified",
   "investigation",
   "research",
   "testing",
   "verification",
   "documentation",
   "bounded_implementation",
+  "bug_fix",
   "refactoring",
+  "dependency_change",
+  "deployment",
+  "destructive_operation",
+  "sensitive_data",
   "architecture",
   "permission_change",
   "external_action"
@@ -29,12 +35,12 @@ export const projectAutonomyPolicySchema = z.object({
     });
   }
   if (policy.autoApproveCategories.some((category) =>
-    category === "architecture" || category === "permission_change" || category === "external_action"
+    category === "unclassified" || category === "architecture" || category === "permission_change" || category === "external_action" || category === "dependency_change" || category === "deployment" || category === "destructive_operation" || category === "sensitive_data"
   )) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
       path: ["autoApproveCategories"],
-      message: "Architecture, permission changes, and external actions cannot be auto-approved."
+      message: "Unclassified, architecture, dependency, deployment, destructive, sensitive-data, permission, and external-action categories cannot be auto-approved."
     });
   }
 });
@@ -60,6 +66,7 @@ export const projectAutonomyDecisionSchema = z.object({
   actionId: z.string().trim().min(8).max(160),
   policyId: z.string().trim().min(8).max(160),
   policyVersion: z.number().int().positive(),
+  category: projectAutonomyActionCategorySchema,
   outcome: z.enum([
     "auto_approved",
     "milestone_review_required",
@@ -129,6 +136,7 @@ export function evaluateProjectAutonomy(input: {
     actionId: action.actionId,
     policyId: policy.policyId,
     policyVersion: policy.version,
+    category: action.category,
     outcome,
     reasonCodes,
     decidedAt
