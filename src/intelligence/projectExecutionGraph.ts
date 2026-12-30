@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { CouncilEvent } from "../core/schemas.js";
 import type { CollaborationBlackboard } from "./collaborationFabricContracts.js";
+import type { ProjectArtifactStore } from "./projectArtifactStore.js";
 import { validateCollaborationEventPayload } from "./collaborationSchemas.js";
 import {
   projectExecutionGraphSchema,
@@ -84,7 +85,10 @@ export type ReadyProjectTask = {
 };
 
 export class ProjectExecutionGraphStore {
-  constructor(private readonly blackboard: CollaborationBlackboard) {}
+  constructor(
+    private readonly blackboard: CollaborationBlackboard,
+    private readonly artifacts?: ProjectArtifactStore
+  ) {}
 
   async create(graphInput: ProjectExecutionGraph): Promise<ProjectExecutionState> {
     const graph = projectExecutionGraphSchema.parse(graphInput);
@@ -346,6 +350,46 @@ export class ProjectExecutionGraphStore {
     completedAt: string;
     actionId?: string;
   }): Promise<ProjectExecutionState> {
+    if (!this.artifacts) throw new Error("Task completion requires the trusted project artifact store.");
+    const state = await this.requireState(input.runId, input.projectId);
+    const definition = requireTaskDefinition(state, input.taskId);
+    const runtime = requireTaskRuntime(state, input.taskId);
+    if (runtime.attemptCount !== input.attempt || (runtime.status !== "running" && runtime.status !== "verifying")) {
+      throw new Error("Task completion must reference the currently running attempt.");
+    }
+    const contractIds = new Set<string>();
+    for (const output of input.outputs) {
+      if (contractIds.has(output.contractId)) throw new Error("Task completion contains duplicate output contracts.");
+      contractIds.add(output.contractId);
+      if (!definition.outputContracts.some((contract) => contract.contractId === output.contractId)) {
+        throw new Error("Task completion contains an undeclared output contract.");
+      }
+      const bytes = await this.artifacts!.read({ runId: input.runId, projectId: input.projectId,
+        taskId: input.taskId, attempt: input.attempt, contractId: output.contractId }, output.artifactRef);
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      if (digest !== output.sha256.toLowerCase()) throw new Error("Task completion output digest does not match persisted artifact bytes.");
+    }
+    const requiredOutputs = definition.outputContracts.filter((contract) => contract.required);
+    if (requiredOutputs.some((contract) => !contractIds.has(contract.contractId))) {
+      throw new Error("Task cannot close: one or more required output artifacts are missing.");
+    }
+    for (const criterion of state.graph.acceptanceCriteria.filter((item) =>
+      item.ownerKind === "task" && item.ownerId === input.taskId && item.required
+    )) {
+      const evidence = state.verifications.find((item) => item.ownerKind === "task" && item.ownerId === input.taskId &&
+        item.criterionId === criterion.criterionId && item.attempt === input.attempt);
+      if (!evidence?.trusted || evidence.result !== "passed" || !evidence.outputContractId) continue;
+      const output = input.outputs.find((item) => item.contractId === evidence.outputContractId);
+      if (!output || output.artifactRef !== evidence.evidenceRef || output.sha256.toLowerCase() !== evidence.evidenceSha256.toLowerCase()) {
+        throw new Error(`Task completion evidence for criterion ${criterion.criterionId} does not match its verified output.`);
+      }
+      const bytes = await this.artifacts!.read({ runId: input.runId, projectId: input.projectId,
+        taskId: input.taskId, attempt: input.attempt, contractId: evidence.outputContractId }, evidence.evidenceRef);
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      if (digest !== evidence.evidenceSha256.toLowerCase()) {
+        throw new Error(`Task completion evidence for criterion ${criterion.criterionId} failed integrity revalidation.`);
+      }
+    }
     return this.transition(input, {
       kind: "task_completed",
       taskId: input.taskId,

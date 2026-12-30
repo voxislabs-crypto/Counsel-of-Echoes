@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,6 +9,7 @@ import { RunStore } from "../store/runStore.js";
 import { RunStoreBlackboardAdapter } from "./collaborationBlackboard.js";
 import { getProjectScheduleSnapshot, ProjectExecutionGraphStore } from "./projectExecutionGraph.js";
 import { ProjectExecutionScheduler } from "./projectExecutionScheduler.js";
+import { ProjectArtifactStore, type StoredProjectArtifact } from "./projectArtifactStore.js";
 import {
   projectExecutionGraphSchema,
   topologicalOrder,
@@ -27,7 +29,8 @@ const sha = "a".repeat(64);
 async function withGraph(callback: (
   graphStore: ProjectExecutionGraphStore,
   runId: string,
-  graph: ProjectExecutionGraph
+  graph: ProjectExecutionGraph,
+  artifacts: ProjectArtifactStore
 ) => Promise<void>): Promise<void> {
   const directory = await mkdtemp(path.join(tmpdir(), "coe-project-graph-"));
   try {
@@ -40,7 +43,8 @@ async function withGraph(callback: (
     });
     const graph = makeGraph(run.runId);
     const board = new RunStoreBlackboardAdapter(store);
-    await callback(new ProjectExecutionGraphStore(board), run.runId, graph);
+    const artifacts = new ProjectArtifactStore(path.join(directory, "artifacts"));
+    await callback(new ProjectExecutionGraphStore(board, artifacts), run.runId, graph, artifacts);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -183,10 +187,16 @@ async function verifyTask(
   runId: string,
   taskId: string,
   criterionId: string,
-  attempt: number
-): Promise<void> {
+  attempt: number,
+  artifacts: ProjectArtifactStore
+): Promise<StoredProjectArtifact> {
   const outputContractId = taskId === "task_research_a" ? "research_a" :
     taskId === "task_research_b" ? "research_b" : "final_synthesis";
+  const content = Buffer.from("verified output for " + taskId + " attempt " + attempt);
+  const artifact = await artifacts.put({
+    runId, projectId: "project_ferrari_01", taskId, attempt, contractId: outputContractId
+  }, content);
+  const digest = createHash("sha256").update(content).digest("hex");
   await graphStore.recordTrustedVerification({
     runId,
     projectId: "project_ferrari_01",
@@ -195,14 +205,14 @@ async function verifyTask(
     criterionId,
     attempt,
     result: "passed",
-    evidenceRef: outputContractId === "research_a" ? "artifact:research-a" :
-      outputContractId === "research_b" ? "artifact:research-b" : "artifact:final",
-    evidenceSha256: sha,
+    evidenceRef: artifact.artifactRef,
+    evidenceSha256: digest,
     note: "Independent verification passed.",
     verifier: "independent-verifier",
     verifiedAt: at,
     outputContractId
   });
+  return artifact;
 }
 
 test("topological ordering is deterministic and rejects unknown dependencies or cycles", () => {
@@ -238,7 +248,7 @@ test("graph validation rejects cyclic phase dependencies and missing task refere
 });
 
 test("a multi-phase project persists, gates dependencies, requires verification, and replays", async () => {
-  await withGraph(async (graphStore, runId, graph) => {
+  await withGraph(async (graphStore, runId, graph, artifacts) => {
     const created = await graphStore.create(graph);
     assert.equal(created.status, "proposed");
     assert.equal(created.version, 1);
@@ -268,25 +278,26 @@ test("a multi-phase project persists, gates dependencies, requires verification,
     });
     assert.deepEqual(await graphStore.readyTasks(runId, graph.projectId), []);
 
+    const unverifiedArtifact = await artifacts.put({ runId, projectId: graph.projectId, taskId: "task_research_a", attempt: 1, contractId: "research_a" }, Buffer.from("verified output for task_research_a attempt 1"));
     await assert.rejects(
       () => graphStore.completeTask({
         runId, projectId: graph.projectId, taskId: "task_research_a", attempt: 1,
-        outputs: [{ contractId: "research_a", artifactRef: "artifact:research-a", sha256: sha }],
+        outputs: [{ contractId: "research_a", artifactRef: unverifiedArtifact.artifactRef, sha256: unverifiedArtifact.sha256 }],
         completedAt: at
       }),
       /no passing evidence/
     );
 
-    await verifyTask(graphStore, runId, "task_research_a", "criterion_research_a", 1);
+    const researchA = await verifyTask(graphStore, runId, "task_research_a", "criterion_research_a", 1, artifacts);
     await graphStore.completeTask({
       runId, projectId: graph.projectId, taskId: "task_research_a", attempt: 1,
-      outputs: [{ contractId: "research_a", artifactRef: "artifact:research-a", sha256: sha }],
+      outputs: [{ contractId: "research_a", artifactRef: researchA.artifactRef, sha256: researchA.sha256 }],
       completedAt: at
     });
-    await verifyTask(graphStore, runId, "task_research_b", "criterion_research_b", 1);
+    const researchB = await verifyTask(graphStore, runId, "task_research_b", "criterion_research_b", 1, artifacts);
     await graphStore.completeTask({
       runId, projectId: graph.projectId, taskId: "task_research_b", attempt: 1,
-      outputs: [{ contractId: "research_b", artifactRef: "artifact:research-b", sha256: sha }],
+      outputs: [{ contractId: "research_b", artifactRef: researchB.artifactRef, sha256: researchB.sha256 }],
       completedAt: at
     });
 
@@ -298,7 +309,7 @@ test("a multi-phase project persists, gates dependencies, requires verification,
     });
     await graphStore.completePhase({
       runId, projectId: graph.projectId, phaseId: "phase_research_01",
-      evidenceRefs: ["artifact:research-a", "artifact:research-b", "artifact:research-gate"], completedAt: at
+      evidenceRefs: [researchA.artifactRef, researchB.artifactRef, "artifact:research-gate"], completedAt: at
     });
 
     await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_synthesis_01", startedAt: at });
@@ -307,15 +318,15 @@ test("a multi-phase project persists, gates dependencies, requires verification,
       runId, projectId: graph.projectId, taskId: "task_synthesis_a", workerId: "synthesis-worker",
       startedAt: at, leaseDurationMs: 30000
     });
-    await verifyTask(graphStore, runId, "task_synthesis_a", "criterion_synthesis", 1);
+    const synthesis = await verifyTask(graphStore, runId, "task_synthesis_a", "criterion_synthesis", 1, artifacts);
     await graphStore.completeTask({
       runId, projectId: graph.projectId, taskId: "task_synthesis_a", attempt: 1,
-      outputs: [{ contractId: "final_synthesis", artifactRef: "artifact:final", sha256: sha }],
+      outputs: [{ contractId: "final_synthesis", artifactRef: synthesis.artifactRef, sha256: synthesis.sha256 }],
       completedAt: at
     });
     await graphStore.completePhase({
       runId, projectId: graph.projectId, phaseId: "phase_synthesis_01",
-      evidenceRefs: ["artifact:final"], completedAt: at
+      evidenceRefs: [synthesis.artifactRef], completedAt: at
     });
     const completed = await graphStore.completeProject({ runId, projectId: graph.projectId, completedAt: at });
     assert.equal(completed.status, "completed");
@@ -329,7 +340,7 @@ test("a multi-phase project persists, gates dependencies, requires verification,
 });
 
 test("legacy caller-authored verification cannot satisfy trusted task completion", async () => {
-  await withGraph(async (graphStore, runId, graph) => {
+  await withGraph(async (graphStore, runId, graph, artifacts) => {
     await graphStore.create(graph);
     await approveAndStartProject(graphStore, runId, graph.projectId);
     await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_research_01", startedAt: at });
@@ -337,24 +348,27 @@ test("legacy caller-authored verification cannot satisfy trusted task completion
       runId, projectId: graph.projectId, taskId: "task_research_a", workerId: "worker-a",
       startedAt: at, leaseDurationMs: 30000
     });
+    const legacyArtifact = await artifacts.put({
+      runId, projectId: graph.projectId, taskId: "task_research_a", attempt: 1, contractId: "research_a"
+    }, Buffer.from("legacy caller-authored output"));
     await graphStore.recordVerification({
       runId, projectId: graph.projectId, ownerKind: "task", ownerId: "task_research_a",
       criterionId: "criterion_research_a", attempt: 1, result: "passed",
-      evidenceRef: "artifact:research-a", evidenceSha256: sha,
+      evidenceRef: legacyArtifact.artifactRef, evidenceSha256: legacyArtifact.sha256,
       note: "Caller-authored legacy verification.", verifier: "forged-independent-verifier", verifiedAt: at
     });
     const state = await graphStore.read(runId, graph.projectId);
     assert.equal(state?.verifications[0]?.trusted, false);
     await assert.rejects(() => graphStore.completeTask({
       runId, projectId: graph.projectId, taskId: "task_research_a", attempt: 1,
-      outputs: [{ contractId: "research_a", artifactRef: "artifact:research-a", sha256: sha }],
+      outputs: [{ contractId: "research_a", artifactRef: legacyArtifact.artifactRef, sha256: legacyArtifact.sha256 }],
       completedAt: at
     }), /no passing evidence/);
   });
 });
 
 test("scheduler snapshot is deterministic, read-only, and reports expired leases without reclaiming them", async () => {
-  await withGraph(async (graphStore, runId, graph) => {
+  await withGraph(async (graphStore, runId, graph, artifacts) => {
     await graphStore.create(graph);
     await graphStore.approve({ runId, projectId: graph.projectId, approvedBy: "user", approvedAt: at });
     const approved = await graphStore.read(runId, graph.projectId);
@@ -394,7 +408,7 @@ test("scheduler snapshot is deterministic, read-only, and reports expired leases
 });
 
 test("shared resource capacity bounds concurrent task admission", async () => {
-  await withGraph(async (graphStore, runId, graph) => {
+  await withGraph(async (graphStore, runId, graph, artifacts) => {
     await graphStore.create(graph);
     await approveAndStartProject(graphStore, runId, graph.projectId);
     await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_research_01", startedAt: at });
@@ -407,7 +421,7 @@ test("shared resource capacity bounds concurrent task admission", async () => {
 });
 
 test("verification failure can be retried, but attempt and output budgets remain enforced", async () => {
-  await withGraph(async (graphStore, runId, graph) => {
+  await withGraph(async (graphStore, runId, graph, artifacts) => {
     await graphStore.create(graph);
     await approveAndStartProject(graphStore, runId, graph.projectId);
     await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_research_01", startedAt: at });
@@ -429,10 +443,10 @@ test("verification failure can be retried, but attempt and output budgets remain
       runId, projectId: graph.projectId, taskId: "task_research_a", workerId: "worker-a-retry",
       startedAt: at, leaseDurationMs: 30000
     });
-    await verifyTask(graphStore, runId, "task_research_a", "criterion_research_a", 2);
+    const retryOutput = await verifyTask(graphStore, runId, "task_research_a", "criterion_research_a", 2, artifacts);
     await graphStore.completeTask({
       runId, projectId: graph.projectId, taskId: "task_research_a", attempt: 2,
-      outputs: [{ contractId: "research_a", artifactRef: "artifact:research-a", sha256: sha }],
+      outputs: [{ contractId: "research_a", artifactRef: retryOutput.artifactRef, sha256: retryOutput.sha256 }],
       completedAt: at
     });
     const state = await graphStore.read(runId, graph.projectId);
@@ -449,7 +463,7 @@ test("verification failure can be retried, but attempt and output budgets remain
 });
 
 test("project action IDs are idempotent and cannot be reused for different content", async () => {
-  await withGraph(async (graphStore, runId, graph) => {
+  await withGraph(async (graphStore, runId, graph, artifacts) => {
     await graphStore.create(graph);
     const first = await graphStore.approve({
       runId, projectId: graph.projectId, approvedBy: "user", approvedAt: at,
@@ -472,7 +486,7 @@ test("project action IDs are idempotent and cannot be reused for different conte
 
 
 test("exclusive resource requirements prevent concurrent admission", async () => {
-  await withGraph(async (graphStore, runId, graph) => {
+  await withGraph(async (graphStore, runId, graph, artifacts) => {
     const exclusiveGraph = projectExecutionGraphSchema.parse({
       ...graph,
       tasks: graph.tasks.map((task) => task.taskId === "task_research_a"
@@ -493,7 +507,7 @@ test("exclusive resource requirements prevent concurrent admission", async () =>
 });
 
 test("expired worker leases requeue with fencing attempts and never exceed the attempt budget", async () => {
-  await withGraph(async (graphStore, runId, graph) => {
+  await withGraph(async (graphStore, runId, graph, artifacts) => {
     await graphStore.create(graph);
     await approveAndStartProject(graphStore, runId, graph.projectId);
     await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_research_01", startedAt: at });
@@ -552,7 +566,7 @@ test("graph validation rejects undeclared cross-phase dependencies and required 
 });
 
 test("phase closure waits for pending optional work instead of silently skipping it", async () => {
-  await withGraph(async (graphStore, runId, graph) => {
+  await withGraph(async (graphStore, runId, graph, artifacts) => {
     const optionalGraph = projectExecutionGraphSchema.parse({
       ...graph,
       tasks: graph.tasks.map((task) => task.taskId === "task_research_b"
@@ -570,10 +584,10 @@ test("phase closure waits for pending optional work instead of silently skipping
       runId, projectId: optionalGraph.projectId, taskId: "task_research_a", workerId: "worker-a",
       startedAt: at, leaseDurationMs: 30000
     });
-    await verifyTask(graphStore, runId, "task_research_a", "criterion_research_a", 1);
+    const researchA = await verifyTask(graphStore, runId, "task_research_a", "criterion_research_a", 1, artifacts);
     await graphStore.completeTask({
       runId, projectId: optionalGraph.projectId, taskId: "task_research_a", attempt: 1,
-      outputs: [{ contractId: "research_a", artifactRef: "artifact:research-a", sha256: sha }],
+      outputs: [{ contractId: "research_a", artifactRef: researchA.artifactRef, sha256: researchA.sha256 }],
       completedAt: at
     });
     await graphStore.recordVerification({
@@ -593,7 +607,7 @@ test("phase closure waits for pending optional work instead of silently skipping
 });
 
 test("task leases cannot exceed the task's declared execution timeout", async () => {
-  await withGraph(async (graphStore, runId, graph) => {
+  await withGraph(async (graphStore, runId, graph, artifacts) => {
     await graphStore.create(graph);
     await approveAndStartProject(graphStore, runId, graph.projectId);
     await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_research_01", startedAt: at });
@@ -608,7 +622,7 @@ test("task leases cannot exceed the task's declared execution timeout", async ()
 });
 
 test("a task cannot be requeued from a verifying state without failed evidence or an expired lease", async () => {
-  await withGraph(async (graphStore, runId, graph) => {
+  await withGraph(async (graphStore, runId, graph, artifacts) => {
     await graphStore.create(graph);
     await approveAndStartProject(graphStore, runId, graph.projectId);
     await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_research_01", startedAt: at });
@@ -616,7 +630,7 @@ test("a task cannot be requeued from a verifying state without failed evidence o
       runId, projectId: graph.projectId, taskId: "task_research_a", workerId: "worker-a",
       startedAt: at, leaseDurationMs: 30000
     });
-    await verifyTask(graphStore, runId, "task_research_a", "criterion_research_a", 1);
+    const researchA = await verifyTask(graphStore, runId, "task_research_a", "criterion_research_a", 1, artifacts);
     await assert.rejects(
       () => graphStore.retryTask({
         runId, projectId: graph.projectId, taskId: "task_research_a",
@@ -628,7 +642,7 @@ test("a task cannot be requeued from a verifying state without failed evidence o
 });
 
 test("scheduler recovery replays stable dispatch identities and handles expired lease budgets", async () => {
-  await withGraph(async (graphStore, runId, graph) => {
+  await withGraph(async (graphStore, runId, graph, artifacts) => {
     await graphStore.create(graph);
     await approveAndStartProject(graphStore, runId, graph.projectId);
     await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_research_01", startedAt: at });
@@ -661,7 +675,7 @@ test("scheduler recovery replays stable dispatch identities and handles expired 
 });
 
 test("scheduler never implicitly claims Forge tasks", async () => {
-  await withGraph(async (graphStore, runId, graph) => {
+  await withGraph(async (graphStore, runId, graph, artifacts) => {
     const guardedGraph = projectExecutionGraphSchema.parse({
       ...graph,
       tasks: graph.tasks.map((task) => task.taskId === "task_research_a"
@@ -681,7 +695,7 @@ test("scheduler never implicitly claims Forge tasks", async () => {
 });
 
 test("concurrent scheduler instances converge on the same durable claims and dispatch IDs", async () => {
-  await withGraph(async (graphStore, runId, graph) => {
+  await withGraph(async (graphStore, runId, graph, artifacts) => {
     await graphStore.create(graph);
     await approveAndStartProject(graphStore, runId, graph.projectId);
     await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_research_01", startedAt: at });

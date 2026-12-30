@@ -2,18 +2,18 @@
 
 ## Status
 
-Partial implementation. A scoped content-addressed artifact store and an injected verifier service now exist, with focused tests. The service reads actual bytes from the task/attempt/contract scope, computes SHA-256 itself, checks the durable active attempt, rejects worker/verifier identity collisions, and refuses to auto-satisfy human/manual criteria.
+Core verification and completion integrity gates are implemented, with focused adversarial tests. The verifier reads actual bytes from the task/attempt/contract scope and computes SHA-256 itself. Task completion independently re-reads every submitted output and required criterion artifact, recomputes digests, and checks exact contract/reference/digest binding. Human/manual criteria remain unsatisfied by the automated verifier.
 
-The graph now distinguishes legacy verification records from trusted records. `recordVerification()` always persists `trust: legacy`; legacy events replay as untrusted and cannot satisfy task completion. The trusted server-composition path persists `trust: trusted` and binds each attestation to an output contract. `completeTask()` requires a passing trusted attestation for every required criterion and checks that its contract ID, artifact reference, and digest exactly match one of the submitted outputs. The verifier service is the only current production-code caller of this trusted method; no HTTP route exposes it. This is an in-process composition boundary, not cryptographic authentication against arbitrary code running in the same process.
+The graph now distinguishes legacy verification records from trusted records. `recordVerification()` always persists `trust: legacy`; legacy events replay as untrusted and cannot satisfy task completion. The trusted server-composition path persists `trust: trusted` and binds each attestation to an output contract. `completeTask()` requires the trusted artifact store, re-reads every submitted output under its exact run/project/task/attempt/contract scope, recomputes SHA-256, and rejects duplicate or undeclared outputs and missing required contracts. It also re-reads the evidence artifact for each required criterion and checks that the trusted attestation, output reference, contract, and digest agree. Required criteria must be passed on the current attempt. The verification and completion service classes are in-process composition boundaries, not cryptographic authentication against arbitrary code running in the same process.
 
 ## Current boundary
 
 - `ProjectExecutionGraphStore.recordVerification()` accepts caller-provided verifier identity, evidence reference, SHA-256 string, result, and timestamp.
 - The repository does have a separate `ForgeBridge` that enumerates a small allowlisted set of files in a confined Forge task directory and persists an `EngineeringRecord`. However, that record currently stores artifact path strings and an excerpt, not immutable artifact bytes, per-file digests, or a project/task/attempt-scoped artifact manifest. Its task-directory path is not retained in the record. It therefore cannot yet serve as the PEG verification artifact store without a deliberate adapter and a stronger persisted artifact identity contract.
-- A first durable `ProjectArtifactStore` now exists in `src/intelligence/projectArtifactStore.ts`. It stores immutable bytes under a content digest and scopes references to run, project, task, attempt, and output contract. Reads recompute the digest and validate scope metadata; callers cannot supply filesystem paths. This is a storage primitive only: it is not yet wired to Forge, the scheduler, or task completion, and it does not itself authorize a writer or verifier.
+- `ProjectArtifactStore` stores immutable bytes under a content digest and scopes references to run, project, task, attempt, and output contract. Reads recompute the digest and validate scope metadata; callers cannot supply filesystem paths. It is injected into `ProjectExecutionGraphStore` for completion-time revalidation and into the verification/completion services. It is not wired to Forge or scheduler dispatch and does not itself authorize a writer or verifier.
 - The transition reducer validates criterion ownership and active attempt. It projects explicit trust metadata and output-contract binding. The trusted path is only safe when the service and verifier are established by trusted application composition; no cryptographic principal authentication is implemented.
-- `completeTask()` now rejects legacy records and requires each required criterion's passing trusted record to bind to an exact submitted output contract, artifact reference, and digest. It does not itself re-read output bytes at completion time; artifact integrity was checked when the verification service read the scoped artifact, so a completion-time byte recheck remains outstanding.
-- Repository search found no project artifact-store abstraction and no application route that invokes task completion. The current completion path is exercised directly by tests.
+- `completeTask()` now rejects legacy records and requires each required criterion's passing trusted record to bind to an exact submitted output contract, artifact reference, and digest. `completeTask()` now requires a configured trusted artifact store and fails closed without one. It re-reads submitted outputs through exact run/project/task/attempt/contract scopes, recomputes SHA-256, requires each required output contract exactly once, and re-reads the artifact bound to each passing required criterion before appending completion.
+- `ProjectTaskCompletionService` provides an explicit closure boundary that validates required outputs and criterion attestations before invoking the graph store. No application route invokes task completion yet; the completion path is exercised directly by tests.
 - The public legacy recording method can still accept fabricated labels, but its records are marked untrusted and cannot close a task. The trusted recording method must remain inaccessible to untrusted HTTP input and must only be called by trusted server composition.
 
 ## Required design
@@ -57,12 +57,12 @@ Do not silently reinterpret historical `verification_recorded` events as trusted
 
 ## Implementation sequence
 
-1. Define artifact-reader and verifier ports with strict, project-scoped contracts.
-2. Add a trusted verification service that reads actual artifact bytes, computes hashes, runs criterion checks, and emits attestations.
-3. Change the transition/event schema and reducer so untrusted callers cannot append authoritative verification records. Keep any legacy ingestion path explicitly marked untrusted and unable to satisfy completion.
-4. Bind completion to exact artifact hashes and current-attempt attestations.
-5. Add adversarial tests: forged verifier labels, worker self-certification, mismatched artifact bytes/hash, swapped output refs, stale attempts, cross-project refs, duplicate attestations, missing required outputs, verifier failure, and replay of legacy events.
-6. Only then expose a task-completion route or wire scheduler dispatch to a worker/Forge adapter.
+1. Implemented: scoped content-addressed artifact storage and injected verifier service.
+2. Implemented: legacy verification events remain explicitly untrusted; trusted attestations bind to a declared output contract.
+3. Implemented: task completion re-reads output/evidence bytes and recomputes digests before appending completion.
+4. Implemented: focused tests for mutation-after-verification, stale attempt, duplicate/missing outputs, cross-binding, and untrusted evidence.
+5. Remaining: authenticated human-review path, explicit Forge artifact adapter/manifest, stronger process-boundary verifier authentication, and route/runtime composition.
+6. Keep scheduler dispatch and Forge integration disabled until those boundaries are implemented and separately authorized.
 
 ## Non-goals and safety boundary
 
