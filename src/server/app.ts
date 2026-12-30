@@ -22,7 +22,7 @@ import { ImprovementRegistry, ImprovementRegistryError, improvementLifecycleSche
 import type { CollaborationBlackboard, ConversationalBlackboard } from "../intelligence/collaborationFabricContracts.js";
 import { RunStoreBlackboardAdapter } from "../intelligence/collaborationBlackboard.js";
 import { fixturePlanningTool, runPlanningSession } from "../intelligence/planningOrchestrator.js";
-import { ProjectExecutionGraphStore } from "../intelligence/projectExecutionGraph.js";
+import { getProjectScheduleSnapshot, ProjectExecutionGraphStore } from "../intelligence/projectExecutionGraph.js";
 import { persistProjectExecutionGraphProposal, runProjectExecutionGraphPlanningSession } from "../intelligence/projectExecutionGraphPlanner.js";
 import {
   ConversationNotFound,
@@ -731,6 +731,27 @@ export function createApp({
       response.json({ project: state });
     } catch (error) {
       const message = errorMessage(error, "Project graph could not be read.");
+      response.status(message.startsWith("Unknown run:") || message.startsWith("Unknown project graph:") ? 404 : 409).json({ message });
+    }
+  });
+
+  app.get("/api/project-graphs/:runId/:projectId/schedule", async (request, response) => {
+    if (!(blackboard instanceof RunStoreBlackboardAdapter)) {
+      response.status(503).json({ message: "Blackboard runtime is unavailable." });
+      return;
+    }
+    try {
+      const state = await new ProjectExecutionGraphStore(blackboard).read(
+        request.params.runId,
+        request.params.projectId
+      );
+      if (!state) {
+        response.status(404).json({ message: "Project graph not found." });
+        return;
+      }
+      response.json({ schedule: getProjectScheduleSnapshot(state, new Date().toISOString()) });
+    } catch (error) {
+      const message = errorMessage(error, "Project schedule could not be evaluated.");
       response.status(message.startsWith("Unknown run:") || message.startsWith("Unknown project graph:") ? 404 : 409).json({ message });
     }
   });

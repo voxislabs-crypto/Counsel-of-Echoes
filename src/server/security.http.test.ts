@@ -270,6 +270,21 @@ test("project graph HTTP flow persists a proposal and requires CSRF plus exact-h
   });
   assert.equal(typeof discoveredProjects[0]?.updatedAt, "string");
 
+  const schedule = await request(harness, "/api/project-graphs/" + project.runId + "/" + project.projectId + "/schedule");
+  assert.equal(schedule.status, 200);
+  assert.deepEqual(schedule.body.schedule, {
+    projectId: project.projectId,
+    runId: project.runId,
+    projectStatus: "proposed",
+    version: project.version,
+    evaluatedAt: (schedule.body.schedule as { evaluatedAt: string }).evaluatedAt,
+    executionEnabled: false,
+    startablePhases: [],
+    readyTasks: [],
+    expiredLeases: []
+  });
+  assert.equal(harness.store.getRun(project.runId)?.events.some((event) => event.type === "collaboration.project.execution.transition.recorded"), false);
+
   const wrongHash = await request(harness, "/api/project-graphs/" + project.runId + "/" + project.projectId + "/approve", {
     method: "POST",
     body: { expectedDraftHash: "b".repeat(64) }

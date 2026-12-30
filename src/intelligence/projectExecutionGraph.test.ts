@@ -6,7 +6,7 @@ import test from "node:test";
 import type { RunRequest } from "../core/schemas.js";
 import { RunStore } from "../store/runStore.js";
 import { RunStoreBlackboardAdapter } from "./collaborationBlackboard.js";
-import { ProjectExecutionGraphStore } from "./projectExecutionGraph.js";
+import { getProjectScheduleSnapshot, ProjectExecutionGraphStore } from "./projectExecutionGraph.js";
 import {
   projectExecutionGraphSchema,
   topologicalOrder,
@@ -320,6 +320,46 @@ test("a multi-phase project persists, gates dependencies, requires verification,
     const replayed = await graphStore.read(runId, graph.projectId);
     assert.deepEqual(replayed, completed);
     assert.equal(replayed?.verifications.length, 4);
+  });
+});
+
+test("scheduler snapshot is deterministic, read-only, and reports expired leases without reclaiming them", async () => {
+  await withGraph(async (graphStore, runId, graph) => {
+    await graphStore.create(graph);
+    await graphStore.approve({ runId, projectId: graph.projectId, approvedBy: "user", approvedAt: at });
+    const approved = await graphStore.read(runId, graph.projectId);
+    assert.ok(approved);
+    const blocked = getProjectScheduleSnapshot(approved, at);
+    assert.equal(blocked.executionEnabled, false);
+    assert.deepEqual(blocked.startablePhases, []);
+    assert.deepEqual(blocked.readyTasks, []);
+    assert.deepEqual(blocked.expiredLeases, []);
+
+    await graphStore.startProject({ runId, projectId: graph.projectId, startedAt: at });
+    const running = await graphStore.read(runId, graph.projectId);
+    assert.ok(running);
+    const projectStarted = getProjectScheduleSnapshot(running, at);
+    assert.equal(projectStarted.executionEnabled, true);
+    assert.deepEqual(projectStarted.startablePhases.map((phase) => phase.phaseId), ["phase_research_01"]);
+
+    await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_research_01", startedAt: at });
+    await graphStore.startTask({
+      runId, projectId: graph.projectId, taskId: "task_research_a", workerId: "worker-a",
+      startedAt: at, leaseDurationMs: 1000
+    });
+    const expiredAt = "2026-12-30T12:00:02.000Z";
+    const stateBefore = await graphStore.read(runId, graph.projectId);
+    assert.ok(stateBefore);
+    const snapshot = getProjectScheduleSnapshot(stateBefore, expiredAt);
+    assert.equal(snapshot.expiredLeases.length, 1);
+    assert.deepEqual(snapshot.expiredLeases[0], {
+      taskId: "task_research_a",
+      attempt: 1,
+      workerId: "worker-a",
+      leaseExpiresAt: "2026-12-30T12:00:01.000Z",
+      retryBudgetAvailable: true
+    });
+    assert.equal((await graphStore.read(runId, graph.projectId))?.tasks.find((task) => task.taskId === "task_research_a")?.status, "running");
   });
 });
 

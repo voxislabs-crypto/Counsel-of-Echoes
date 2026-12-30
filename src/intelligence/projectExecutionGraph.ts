@@ -579,6 +579,69 @@ export function initialProjectExecutionState(
   };
 }
 
+export type ProjectScheduleSnapshot = {
+  projectId: string;
+  runId: string;
+  projectStatus: ProjectStatus;
+  version: number;
+  evaluatedAt: string;
+  executionEnabled: boolean;
+  startablePhases: Array<{ phaseId: string; dependsOnPhaseIds: string[] }>;
+  readyTasks: ReadyProjectTask[];
+  expiredLeases: Array<{
+    taskId: string;
+    attempt: number;
+    workerId: string | null;
+    leaseExpiresAt: string;
+    retryBudgetAvailable: boolean;
+  }>;
+};
+
+export function getProjectScheduleSnapshot(
+  state: ProjectExecutionState,
+  evaluatedAt: string
+): ProjectScheduleSnapshot {
+  if (!Number.isFinite(Date.parse(evaluatedAt))) {
+    throw new Error("Schedule evaluation time must be a valid timestamp.");
+  }
+  const completedPhases = new Set(state.phases
+    .filter((phase) => phase.status === "completed")
+    .map((phase) => phase.phaseId));
+  const startablePhases = state.status === "running"
+    ? state.graph.phases
+      .filter((phase) => state.phases.find((runtime) => runtime.phaseId === phase.phaseId)?.status === "pending")
+      .filter((phase) => phase.dependsOnPhaseIds.every((dependency) => completedPhases.has(dependency)))
+      .map((phase) => ({ phaseId: phase.phaseId, dependsOnPhaseIds: [...phase.dependsOnPhaseIds] }))
+    : [];
+  const taskDefinitions = new Map(state.graph.tasks.map((task) => [task.taskId, task]));
+  const expiredLeases = state.status === "running"
+    ? state.tasks.flatMap((runtime) => {
+      if ((runtime.status !== "running" && runtime.status !== "verifying") ||
+          !runtime.leaseExpiresAt || runtime.leaseExpiresAt > evaluatedAt) return [];
+      const definition = taskDefinitions.get(runtime.taskId);
+      if (!definition) return [];
+      return [{
+        taskId: runtime.taskId,
+        attempt: runtime.attemptCount,
+        workerId: runtime.workerId,
+        leaseExpiresAt: runtime.leaseExpiresAt,
+        retryBudgetAvailable: runtime.attemptCount < definition.budgets.maxAttempts
+      }];
+    })
+    : [];
+  return {
+    projectId: state.projectId,
+    runId: state.runId,
+    projectStatus: state.status,
+    version: state.version,
+    evaluatedAt,
+    executionEnabled: state.status === "running",
+    startablePhases,
+    readyTasks: getReadyProjectTasks(state),
+    expiredLeases
+  };
+}
+
 export function getReadyProjectTasks(state: ProjectExecutionState): ReadyProjectTask[] {
   if (state.status !== "running") return [];
   const activeTasks = state.tasks.filter((task) => task.status === "running" || task.status === "verifying");
