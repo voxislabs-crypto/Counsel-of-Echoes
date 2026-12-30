@@ -341,6 +341,46 @@ export class ProjectExecutionGraphStore {
     });
   }
 
+  /**
+   * Trusted in-process phase-review entry point. This does not authenticate a
+   * human by itself; application composition must supply a verified reviewer.
+   */
+  async recordTrustedPhaseReview(input: {
+    runId: string;
+    projectId: string;
+    ownerId: string;
+    criterionId: string;
+    result: "passed" | "failed" | "blocked";
+    evidenceRef: string;
+    evidenceSha256: string;
+    note: string;
+    reviewer: string;
+    reviewedAt: string;
+    actionId?: string;
+  }): Promise<ProjectExecutionState> {
+    const state = await this.requireState(input.runId, input.projectId);
+    const criterion = state.graph.acceptanceCriteria.find((item) => item.criterionId === input.criterionId);
+    if (!criterion || criterion.ownerKind !== "phase" || criterion.ownerId !== input.ownerId ||
+        (criterion.verificationMethod !== "human_review" && criterion.verificationMethod !== "manual_check")) {
+      throw new Error("Trusted phase review must target a declared human/manual phase criterion.");
+    }
+    return this.transition(input, {
+      kind: "verification_recorded",
+      ownerKind: "phase",
+      ownerId: input.ownerId,
+      criterionId: input.criterionId,
+      attempt: 0,
+      result: input.result,
+      evidenceRef: input.evidenceRef,
+      evidenceSha256: input.evidenceSha256,
+      note: input.note,
+      verifier: input.reviewer,
+      verifiedAt: input.reviewedAt,
+      trust: "trusted",
+      outputContractId: null
+    });
+  }
+
   async completeTask(input: {
     runId: string;
     projectId: string;
@@ -989,7 +1029,7 @@ function applyProjectTransition(state: ProjectExecutionState, transition: Transi
           item.ownerKind === "phase" && item.ownerId === transition.phaseId &&
           item.criterionId === criterion.criterionId && item.attempt === 0
         );
-        if (!evidence || evidence.result !== "passed") {
+        if (!evidence || evidence.result !== "passed" || !evidence.trusted) {
           throw new Error(`Phase cannot close: required acceptance criterion ${criterion.criterionId} has no passing evidence.`);
         }
       }

@@ -301,11 +301,11 @@ test("a multi-phase project persists, gates dependencies, requires verification,
       completedAt: at
     });
 
-    await graphStore.recordVerification({
-      runId, projectId: graph.projectId, ownerKind: "phase", ownerId: "phase_research_01",
-      criterionId: "criterion_research_gate", attempt: 0, result: "passed",
+    await graphStore.recordTrustedPhaseReview({
+      runId, projectId: graph.projectId, ownerId: "phase_research_01",
+      criterionId: "criterion_research_gate", result: "passed",
       evidenceRef: "artifact:research-gate", evidenceSha256: sha,
-      note: "Research package accepted.", verifier: "human-review", verifiedAt: at
+      note: "Research package accepted.", reviewer: "local-human-review", reviewedAt: at
     });
     await graphStore.completePhase({
       runId, projectId: graph.projectId, phaseId: "phase_research_01",
@@ -362,6 +362,48 @@ test("legacy caller-authored verification cannot satisfy trusted task completion
     await assert.rejects(() => graphStore.completeTask({
       runId, projectId: graph.projectId, taskId: "task_research_a", attempt: 1,
       outputs: [{ contractId: "research_a", artifactRef: legacyArtifact.artifactRef, sha256: legacyArtifact.sha256 }],
+      completedAt: at
+    }), /no passing evidence/);
+  });
+});
+
+test("legacy caller-authored phase review cannot satisfy required phase closure", async () => {
+  await withGraph(async (graphStore, runId, graph, artifacts) => {
+    await graphStore.create(graph);
+    await approveAndStartProject(graphStore, runId, graph.projectId);
+    await graphStore.startPhase({ runId, projectId: graph.projectId, phaseId: "phase_research_01", startedAt: at });
+
+    await graphStore.startTask({
+      runId, projectId: graph.projectId, taskId: "task_research_a", workerId: "worker-a",
+      startedAt: at, leaseDurationMs: 30000
+    });
+    const outputA = await verifyTask(graphStore, runId, "task_research_a", "criterion_research_a", 1, artifacts);
+    await graphStore.completeTask({
+      runId, projectId: graph.projectId, taskId: "task_research_a", attempt: 1,
+      outputs: [{ contractId: "research_a", artifactRef: outputA.artifactRef, sha256: outputA.sha256 }],
+      completedAt: at
+    });
+
+    await graphStore.startTask({
+      runId, projectId: graph.projectId, taskId: "task_research_b", workerId: "worker-b",
+      startedAt: at, leaseDurationMs: 30000
+    });
+    const outputB = await verifyTask(graphStore, runId, "task_research_b", "criterion_research_b", 1, artifacts);
+    await graphStore.completeTask({
+      runId, projectId: graph.projectId, taskId: "task_research_b", attempt: 1,
+      outputs: [{ contractId: "research_b", artifactRef: outputB.artifactRef, sha256: outputB.sha256 }],
+      completedAt: at
+    });
+
+    await graphStore.recordVerification({
+      runId, projectId: graph.projectId, ownerKind: "phase", ownerId: "phase_research_01",
+      criterionId: "criterion_research_gate", attempt: 0, result: "passed",
+      evidenceRef: "review:caller-authored", evidenceSha256: sha,
+      note: "Forged human review.", verifier: "human-review", verifiedAt: at
+    });
+    await assert.rejects(() => graphStore.completePhase({
+      runId, projectId: graph.projectId, phaseId: "phase_research_01",
+      evidenceRefs: [outputA.artifactRef, outputB.artifactRef, "review:caller-authored"],
       completedAt: at
     }), /no passing evidence/);
   });
