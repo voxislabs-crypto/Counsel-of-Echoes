@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const sourceKindSchema = z.enum(["wikipedia", "reddit", "scholar", "fixture"]);
+export const sourceKindSchema = z.enum(["wikipedia", "reddit", "scholar", "hackernews", "fixture"]);
 
 export const evidenceItemSchema = z.object({
   id: z.string().min(1),
@@ -14,7 +14,8 @@ export const evidenceItemSchema = z.object({
 export const evidenceBundleSchema = z.object({
   items: z.array(evidenceItemSchema).max(9),
   query: z.string(),
-  status: z.enum(["ok", "partial", "empty"])
+  status: z.enum(["ok", "partial", "empty"]),
+  errors: z.array(z.string().min(1)).max(6).optional()
 });
 
 export const evidenceRelationSchema = z.enum(["supports", "contradicts", "unrelated"]);

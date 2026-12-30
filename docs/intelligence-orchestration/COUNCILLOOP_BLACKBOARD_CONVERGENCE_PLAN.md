@@ -255,3 +255,11 @@ Phase 1 baseline inspection is complete. The detailed field-by-field state class
 - Added recovery coverage proving failed-seat state is reconstructed from event history and transient fields are absent from the latest checkpoint. Legacy checkpoints remain supported.
 - Final verification for this slice: pending.
 - Final verification result: `npm run build` passed; all 362 source tests across 90 test files passed; `public/councilLoop.test.mjs` passed (1 test); `git diff --check` passed. Git emitted only existing LF-to-CRLF working-copy warnings.
+
+### Event-sourced round reconstruction (2026-12-29)
+
+- Added the strict restricted event `collaboration.council.orchestration.round.reset`, with a schema version, bounded reset reason (`user_interjection`, `seat_selection`, or `judge_release`), and timestamp. The existing orchestration visibility policy keeps it out of public HTTP/WebSocket event replay and Blackboard projection.
+- CouncilLoop now emits a reset boundary at each of the three `clearRound` transitions. The reset event is persisted before the corresponding subsequent user turn or selected-seat turn is recorded.
+- Recovery replays reset boundaries and then rebuilds the active model-facing round from ordered canonical conversation-turn events (Blackboard-backed runs) or `council.loop.turn.recorded` events (legacy/non-Blackboard runs). New checkpoints omit `round`; legacy checkpoints retain their compatibility path.
+- Added recovery coverage proving round reconstruction from canonical turns after a reset and verifying the new checkpoint contains no `round` field.
+- Verification: `npm run build` passed; the full source suite passed (430 tests across 91 files); focused CouncilLoop suite passed again (15 tests); `public/councilLoop.test.mjs` passed (1 test); `git diff --check` passed. Git emitted only routine LF-to-CRLF working-copy warnings.

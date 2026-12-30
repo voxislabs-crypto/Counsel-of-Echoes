@@ -11,7 +11,7 @@ import type { EvidenceBundle } from "../research/schemas.js";
 import { renderEvidenceData } from "../research/service.js";
 import { buildSourceQuery } from "../research/searchText.js";
 import { RunStoreBlackboardAdapter } from "../intelligence/collaborationBlackboard.js";
-import { runPlanningSession } from "../intelligence/planningOrchestrator.js";
+import { fixturePlanningTool, runPlanningSession } from "../intelligence/planningOrchestrator.js";
 import { MockProvider } from "../providers/mockProvider.js";
 import { RunStore } from "../store/runStore.js";
 import type { CompetenceDecision, CompetenceInput } from "./competence.js";
@@ -100,7 +100,8 @@ async function harness(options: {
           store: runs,
           board,
           providers: [new MockProvider("gpt"), new MockProvider("claude"), new MockProvider("grok")],
-          objective: input.objective
+          objective: input.objective,
+          tool: fixturePlanningTool()
         });
       }
     } : null,

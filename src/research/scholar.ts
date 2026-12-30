@@ -24,10 +24,12 @@ export type ScholarPaper = {
 export type ScholarSearchRequest = {
   query: string;
   signal?: AbortSignal;
+  apiKey?: string;
 };
 
 export type ScholarClient = {
   search?: (input: ScholarSearchRequest) => Promise<ScholarPaper[]>;
+  apiKey?: string;
   now?: () => string;
 };
 
@@ -35,7 +37,7 @@ export function buildScholarSearchText(question: string, claim?: string): string
   return buildSourceQuery(question, claim);
 }
 
-// Analyst retrieval. A failed or rate-limited Semantic Scholar call returns no items.
+// Analyst retrieval. Transport failures are retained so the caller can distinguish outages from empty results.
 export async function loadScholarEvidence(input: {
   query: string;
   claim?: string;
@@ -48,7 +50,11 @@ export async function loadScholarEvidence(input: {
     if (!query) return { items: [], failed: 0 };
 
     const search = input.client?.search ?? defaultSearch;
-    const papers = await search({ query, signal: input.signal });
+    const papers = await search({
+      query,
+      signal: input.signal,
+      apiKey: input.client?.apiKey ?? process.env.SEMANTIC_SCHOLAR_API_KEY
+    });
     throwIfAborted(input.signal);
     const chosen = rankPapers(papers).slice(0, MAX_EVIDENCE_ITEMS);
     const nowIso = input.client?.now?.() ?? new Date().toISOString();
@@ -80,7 +86,7 @@ export async function loadScholarEvidence(input: {
     };
   } catch (error) {
     if (isRunCancellation(error)) throw error;
-    return { items: [], failed: 0 };
+    return { items: [], failed: 1, error: error instanceof Error ? error.message : "Semantic Scholar retrieval failed." };
   }
 }
 
@@ -119,7 +125,8 @@ function defaultSearch(input: ScholarSearchRequest): Promise<ScholarPaper[]> {
   url.searchParams.set("query", input.query);
   url.searchParams.set("limit", "10");
   url.searchParams.set("fields", "paperId,title,abstract,url,externalIds,citationCount,year");
-  return safeFetch(url.toString(), input.signal, SCHOLAR_HEADERS).then((response) => parseScholarPapers(response.text));
+  const headers = input.apiKey ? { ...SCHOLAR_HEADERS, "x-api-key": input.apiKey } : SCHOLAR_HEADERS;
+  return safeFetch(url.toString(), input.signal, headers).then((response) => parseScholarPapers(response.text));
 }
 
 function parseScholarPapers(text: string): ScholarPaper[] {

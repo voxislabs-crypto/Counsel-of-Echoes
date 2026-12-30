@@ -243,7 +243,13 @@ test("the host persists Council loop lifecycle and seat output through RunStore"
     assert.ok(selectionEvents.length > 0);
     assert.equal(isPublicRunEvent("collaboration.council.orchestration.bids.recorded"), false);
     assert.equal(isPublicRunEvent("collaboration.council.orchestration.selection.recorded"), false);
+    const roundResets = run?.events.filter((event) => event.type === "collaboration.council.orchestration.round.reset") ?? [];
+    assert.ok(roundResets.length > 0);
+    assert.equal(isPublicRunEvent("collaboration.council.orchestration.round.reset"), false);
     assert.ok(run?.events.some((event) => event.type === "council.loop.seat.completed"));
+    const blackboardEntries = run?.events.filter((event) => event.type === "council.loop.blackboard.entry.recorded") ?? [];
+    assert.ok(blackboardEntries.length >= 4);
+    assert.equal(isPublicRunEvent("council.loop.blackboard.entry.recorded"), true);
     const canonicalTurns = run?.events.filter((event) => event.type === "collaboration.conversation.turn.recorded") ?? [];
     assert.ok(canonicalTurns.length >= 3);
     assert.deepEqual(new Set(canonicalTurns.slice(0, 3).map((event) => event.payload.actorId)), new Set(["gpt", "claude", "grok"]));
@@ -290,7 +296,7 @@ test("a restarted host restores the latest durable Council checkpoint as a pause
         action: "continue_deliberation",
         reason: "Evidence review remains incomplete.",
         confidence: 0.8,
-        targetSeat: "model_a",
+        targetSeat: "model_c",
         branchObjective: null,
         workflow: null,
         workflowObjective: null,
@@ -319,6 +325,10 @@ test("a restarted host restores the latest durable Council checkpoint as a pause
         logIndexes: [0],
         recordedAt: run.createdAt
       }
+    });
+    await firstStore.appendEvent(run.runId, {
+      type: "collaboration.council.orchestration.round.reset",
+      payload: { schemaVersion: 1, reason: "seat_selection", recordedAt: run.createdAt }
     });
     const firstBoard = new RunStoreBlackboardAdapter(firstStore);
     for (const item of restored.transcript) {
@@ -362,9 +372,21 @@ test("a restarted host restores the latest durable Council checkpoint as a pause
       source: "deliberation_observer",
       recordedAt: run.createdAt
     } });
+    await firstStore.appendEvent(run.runId, {
+      type: "collaboration.council.orchestration.preference.recorded",
+      payload: { schemaVersion: 1, preferredSeat: "model_c", recordedAt: run.createdAt }
+    });
+    await firstStore.appendEvent(run.runId, {
+      type: "council.loop.blackboard.entry.recorded",
+      payload: { schemaVersion: 1, entry: {
+        id: "b1", seat: "judge", text: "A durable Judge handoff context entry.",
+        references: ["judge-handoff"], timestamp: Date.parse(run.createdAt)
+      }, recordedAt: run.createdAt }
+    });
     const {
       transcript: _transcript,
       dialogue: _dialogue,
+      round: _round,
       scratch: _scratch,
       judgeNotes: _judgeNotes,
       judgeDecision: _judgeDecision,
@@ -391,10 +413,16 @@ test("a restarted host restores the latest durable Council checkpoint as a pause
     assert.equal(snapshot.status, "paused");
     assert.equal(snapshot.transcript.length, 2);
     assert.equal(snapshot.transcript[1]?.text, "model_b opening");
+    assert.deepEqual(snapshot.round?.map((item) => item.id), ["t1", "t2"]);
     assert.equal(snapshot.dialogue?.[0]?.text, "I am tracking the cost question.");
     assert.equal(snapshot.scratch?.model_a, "Architect private structured notes.");
     assert.deepEqual(snapshot.judgeNotes, ["Judge private supervisory observation."]);
     assert.equal(snapshot.judgeDecision?.action, "continue_deliberation");
+    assert.equal(snapshot.preferredNextSeat, "model_c");
+    assert.deepEqual(snapshot.blackboard, [{
+      id: "b1", seat: "judge", text: "A durable Judge handoff context entry.",
+      references: ["judge-handoff"], timestamp: Date.parse(run.createdAt)
+    }]);
     assert.deepEqual(snapshot.providerAssignments, restored.providerAssignments);
     assert.deepEqual(snapshot.failedSeats, ["model_a"]);
     assert.equal(snapshot.pendingBids[0]?.seat, "model_c");
@@ -410,6 +438,7 @@ test("a restarted host restores the latest durable Council checkpoint as a pause
     assert.equal(Object.hasOwn(latestCheckpoint?.payload.snapshot ?? {}, "judgeNotes"), false);
     assert.equal(Object.hasOwn(latestCheckpoint?.payload.snapshot ?? {}, "judgeDecision"), false);
     assert.equal(Object.hasOwn(latestCheckpoint?.payload.snapshot ?? {}, "providerAssignments"), false);
+    assert.equal(Object.hasOwn(latestCheckpoint?.payload.snapshot ?? {}, "round"), false);
     assert.equal(Object.hasOwn(latestCheckpoint?.payload.snapshot ?? {}, "pendingBids"), false);
     assert.equal(Object.hasOwn(latestCheckpoint?.payload.snapshot ?? {}, "log"), false);
     for (const transientField of ["theatrics", "judgeMode", "activeSeat", "failedSeats", "liveLines", "streamingText"]) {

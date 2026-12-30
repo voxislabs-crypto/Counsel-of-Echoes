@@ -1,7 +1,10 @@
+import "dotenv/config";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createProviders, readRuntimeConfig } from "../providers/index.js";
+import { createBoundProviders, readRuntimeConfig } from "../providers/index.js";
+import { ProviderRegistry } from "../providers/registry.js";
+import { SeatBindingStore } from "../providers/seatBindings.js";
 import { examineWithProvider, reviewDiff } from "./diffReview.js";
 import { createPacket } from "./packet.js";
 import { mockReview } from "./verdict.js";
@@ -60,7 +63,12 @@ async function writeReview(args: Args): Promise<number> {
       console.log(JSON.stringify(verdict, null, 2));
       return 0;
     }
-    const providers = createProviders(readRuntimeConfig(), mode);
+    const config = readRuntimeConfig();
+    const registry = new ProviderRegistry();
+    await registry.initialize();
+    const bindings = new SeatBindingStore();
+    await bindings.initialize();
+    const providers = createBoundProviders(config, registry, bindings.getBindings());
     const verdict = await reviewDiff({
       packet,
       report,
@@ -104,8 +112,9 @@ function required(args: Args, key: string): string {
 }
 
 function readMode(value: string | boolean | undefined): ProviderMode {
+  if (value === undefined) return readRuntimeConfig().providerMode;
   if (value === "live" || value === "ollama" || value === "mock") return value;
-  return "mock";
+  throw new Error("--mode must be live, ollama, or explicitly mock for an experimental review.");
 }
 
 async function readOptionalText(file: string | boolean | undefined, inline: string | boolean | undefined): Promise<string> {

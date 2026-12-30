@@ -21,7 +21,8 @@ import { EvalService } from "../evals/service.js";
 import { ImprovementRegistry, ImprovementRegistryError, improvementLifecycleSchema } from "../intelligence/improvementRegistry.js";
 import type { CollaborationBlackboard, ConversationalBlackboard } from "../intelligence/collaborationFabricContracts.js";
 import { RunStoreBlackboardAdapter } from "../intelligence/collaborationBlackboard.js";
-import { fixturePlanningTool, runPlanningSession } from "../intelligence/planningOrchestrator.js";
+import { livePlanningTool, runPlanningSession } from "../intelligence/planningOrchestrator.js";
+import { classifySessionLifecycleEvent } from "../intelligence/sessionReactivePolicy.js";
 import {
   ConversationNotFound,
   ConversationPersistError,
@@ -47,6 +48,7 @@ type AppDependencies = {
   improvements?: ImprovementRegistry;
   blackboard?: CollaborationBlackboard;
   conversationalBlackboard?: ConversationalBlackboard;
+  sessionBlackboard?: Pick<RunStoreBlackboardAdapter, "readSessionSnapshot" | "readSessionTimeline">;
 };
 
 export function createApp({
@@ -60,6 +62,7 @@ export function createApp({
   improvements,
   blackboard,
   conversationalBlackboard,
+  sessionBlackboard,
 }: AppDependencies) {
   const app = express();
   const publicDir = path.resolve(process.cwd(), "public");
@@ -128,10 +131,47 @@ export function createApp({
         eventId: receipt.event.eventId,
         sessionId: receipt.event.sessionId,
         seq: receipt.event.seq,
-        duplicate: receipt.duplicate
+        duplicate: receipt.duplicate,
+        reaction: classifySessionLifecycleEvent(receipt.event)
       });
     } catch (error) {
       response.status(400).json({ message: errorMessage(error, "Invalid session lifecycle event.") });
+    }
+  });
+
+  app.get("/api/sessions/:sessionId/blackboard", async (request, response) => {
+    if (!sessionBlackboard) {
+      response.status(503).json({ message: "Session Blackboard is unavailable." });
+      return;
+    }
+    try {
+      const snapshot = await sessionBlackboard.readSessionSnapshot({ sessionId: request.params.sessionId });
+      response.json({ snapshot });
+    } catch (error) {
+      response.status(400).json({ message: errorMessage(error, "Could not read session Blackboard.") });
+    }
+  });
+
+  app.get("/api/sessions/:sessionId/blackboard/events", async (request, response) => {
+    if (!sessionBlackboard) {
+      response.status(503).json({ message: "Session Blackboard is unavailable." });
+      return;
+    }
+    const afterSeq = request.query.afterSeq === undefined ? -1 : Number(request.query.afterSeq);
+    const limit = request.query.limit === undefined ? 100 : Number(request.query.limit);
+    if (!Number.isInteger(afterSeq) || afterSeq < -1 || !Number.isInteger(limit) || limit < 1 || limit > 1000) {
+      response.status(400).json({ message: "Session event cursor or page size is invalid." });
+      return;
+    }
+    try {
+      const timeline = await sessionBlackboard.readSessionTimeline({
+        sessionId: request.params.sessionId,
+        afterSeq,
+        limit
+      });
+      response.json({ timeline });
+    } catch (error) {
+      response.status(400).json({ message: errorMessage(error, "Could not read session event timeline.") });
     }
   });
 
@@ -139,7 +179,7 @@ export function createApp({
     response.json({
       providerMode: config.providerMode,
       includeVoxis: config.includeVoxis,
-      availableModes: ["mock", "live", "ollama"],
+      availableModes: ["live", "ollama"],
       ollamaUrl: config.ollamaUrl,
       credentialEncryptionConfigured:
         providerRegistry?.encryptionConfigured ?? false,
@@ -563,9 +603,12 @@ export function createApp({
       return;
     }
     const objective = typeof request.body?.objective === "string" ? request.body.objective.trim() : "";
-    const mode = request.body?.mode ?? "mock";
-    if (mode !== "mock") {
-      response.status(400).json({ message: "This planning example runs on the mock seats. Live and Ollama councils stay on the chamber path." });
+    if (config.providerMode === "mock") {
+      response.status(503).json({ message: "Production planning is disabled in mock mode. Set COE_PROVIDER_MODE=live and configure all Council seat bindings." });
+      return;
+    }
+    if (request.body?.mode !== undefined && request.body.mode !== config.providerMode) {
+      response.status(400).json({ message: "Planning uses the configured production provider mode; per-request mode overrides are not accepted." });
       return;
     }
     if (objective.length < 10) {
@@ -576,9 +619,9 @@ export function createApp({
       const result = await runPlanningSession({
         store,
         board: blackboard,
-        providers: council.createCollaborationProviders("mock"),
+        providers: council.createCollaborationProviders(),
         objective,
-        tool: fixturePlanningTool()
+        tool: livePlanningTool()
       });
       response.json(result);
     } catch (error) {
@@ -588,6 +631,7 @@ export function createApp({
 
   app.post("/api/runs", async (request, response) => {
     try {
+      readMode(request.body?.mode, config.providerMode);
       const run = await council.startRun(request.body);
       response.status(202).json(run);
     } catch (error) {
@@ -609,7 +653,7 @@ export function createApp({
   app.post("/api/evals", async (request, response) => {
     try {
       const result = await evals.runSuite({
-        mode: readMode(request.body?.mode),
+        mode: readMode(request.body?.mode, config.providerMode),
       });
       response.status(201).json(result);
     } catch (error) {
@@ -674,7 +718,7 @@ export function createApp({
         const result = await conversations.postMessage(
           request.params.conversationId,
           text,
-          readMode(request.body?.mode),
+          readMode(request.body?.mode, config.providerMode),
           wantsStream ? (token) => response.write(`event: token\ndata: ${JSON.stringify({ token })}\n\n`) : undefined
         );
         if (wantsStream) {
@@ -836,7 +880,11 @@ function readBlindScores(
   return scores as [number | null, number | null];
 }
 
-function readMode(value: unknown): ProviderMode | undefined {
+function readMode(value: unknown, configuredMode: ProviderMode): ProviderMode | undefined {
+  if (value === undefined) return undefined;
+  if (value !== configuredMode) {
+    throw new Error("Per-request provider mode overrides are disabled. Use the configured production provider mode.");
+  }
   if (value === "mock" || value === "live" || value === "ollama") {
     return value;
   }

@@ -7,6 +7,7 @@ export const MAX_EVIDENCE_ITEMS = 3;
 export type EvidenceRetrieval = {
   items: EvidenceItem[];
   failed: number;
+  error?: string;
 };
 
 // Turns search leads into evidence items. One bad lead is skipped.

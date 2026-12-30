@@ -56,7 +56,7 @@ export type WorkspaceChallenge = {
 export type WorkspaceEvidence = {
   evidenceId: string;
   seatId: CouncilSeatId | null;
-  sourceKind: "wikipedia" | "reddit" | "scholar" | "fixture" | "tool";
+  sourceKind: "wikipedia" | "reddit" | "scholar" | "hackernews" | "fixture" | "tool";
   title: string;
   excerpt: string;
   url: string | null;

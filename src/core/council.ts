@@ -390,7 +390,7 @@ export class CouncilService {
           signal
         });
       } catch (error) {
-        if (signal.aborted || isProviderAbort(error)) throw error;
+        if (signal.aborted || isProviderAbort(error) || mode !== "mock") throw error;
         const message = error instanceof Error ? error.message : "Judge synthesis failed";
         await this.store.appendEvent(runId, {
           runId,

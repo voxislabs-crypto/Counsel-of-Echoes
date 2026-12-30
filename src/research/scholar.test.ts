@@ -119,7 +119,7 @@ test("a rate-limited scholar search returns no items", async () => {
     }
   });
 
-  assert.deepEqual(retrieval, { items: [], failed: 0 });
+  assert.deepEqual(retrieval, { items: [], failed: 1, error: "Semantic Scholar rate limited" });
 });
 
 test("a scholar abstract stays within 800 characters", async () => {
@@ -193,7 +193,8 @@ test("scholar results follow wikipedia and reddit, and a scholar failure leaves 
     }
   });
 
-  assert.equal(withoutScholar.status, "ok");
+  assert.equal(withoutScholar.status, "partial");
+  assert.match(withoutScholar.errors?.[0] ?? "", /Semantic Scholar unavailable/);
   assert.deepEqual(withoutScholar.items.map((item) => item.sourceKind), ["wikipedia", "reddit"]);
   assert.equal(withoutScholar.items[0]?.id, "wikipedia:1");
   assert.equal(withoutScholar.items[1]?.id, "reddit:1");

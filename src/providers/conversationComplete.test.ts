@@ -47,16 +47,15 @@ test("ollama conversation uses one local model and plain text", async () => {
   assert.equal(messages[1]?.role, "user");
 });
 
-test("live conversation sends a message list and falls back to mock without keys", async () => {
+test("live conversation fails closed without credentials and sends a message list when configured", async () => {
   const base = readRuntimeConfig();
-  const fallback = createConversationCompleter({
+  assert.throws(() => createConversationCompleter({
     ...base,
     providerMode: "live",
     openAiKey: undefined,
     anthropicKey: undefined,
     xAiKey: undefined
-  });
-  assert.equal(fallback.mode, "mock");
+  }), /credentials are missing/);
 
   let body: Record<string, unknown> | undefined;
   const live = createConversationCompleter({

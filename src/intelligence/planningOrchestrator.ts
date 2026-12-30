@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { buildResolutionTrace } from "../core/judge.js";
 import type { Critique, Proposal, ResolutionTraceItem, Synthesis } from "../core/schemas.js";
-import { throwIfAborted } from "../providers/providerSignal.js";
+import { isRunCancellation, throwIfAborted } from "../providers/providerSignal.js";
 import { councilSeatIds } from "../providers/seatBindings.js";
 import type { CouncilProvider } from "../providers/types.js";
 import type { EvidenceBundle } from "../research/schemas.js";
+import { sourceAdapterFor } from "../research/seatSources.js";
 import { RunStore } from "../store/runStore.js";
 import type { RunStoreBlackboardAdapter } from "./collaborationBlackboard.js";
 import {
@@ -54,6 +55,27 @@ export interface PlanningTool {
   search(input: { seatId: CouncilSeatId; query: string }): Promise<PlanningToolHit[]>;
 }
 
+export function livePlanningTool(): PlanningTool {
+  return {
+    name: "live-research-sources",
+    async search({ seatId, query }) {
+      const adapter = sourceAdapterFor(seatId);
+      if (!adapter) throw new Error(`No live research adapter is registered for ${seatId}.`);
+      const retrieval = await adapter.retrieve(query);
+      if (retrieval.items.length === 0 && (retrieval.failed > 0 || retrieval.error)) {
+        throw new Error(`Live ${adapter.sourceKind} retrieval failed: ${retrieval.error ?? "no usable evidence was returned"}`);
+      }
+      return retrieval.items.map((item) => ({
+        evidenceId: `${seatId}-${item.id}`,
+        title: item.title,
+        excerpt: item.excerpt,
+        url: item.sourceUrl
+      }));
+    }
+  };
+}
+
+/** Explicit deterministic fixture. Never wire this into production composition. */
 export function fixturePlanningTool(): PlanningTool {
   const focus: Record<CouncilSeatId, string> = {
     gpt: "Sequence the work before any repository change",
@@ -92,6 +114,7 @@ export type PlanningResult = {
   forgeInvoked: false;
   forgeAuthority: "none";
   tool: string;
+  researchWarnings: string[];
 };
 
 export async function runPlanningSession(input: {
@@ -99,11 +122,11 @@ export async function runPlanningSession(input: {
   board: RunStoreBlackboardAdapter;
   providers: CouncilProvider[];
   objective: string;
-  tool?: PlanningTool;
+  tool: PlanningTool;
   signal?: AbortSignal;
 }): Promise<PlanningResult> {
   const providersBySeat = requireSeats(input.providers);
-  const tool = input.tool ?? fixturePlanningTool();
+  const tool = input.tool;
   const objective = input.objective.trim();
   if (objective.length < 10 || objective.length > 4000) {
     throw new Error("Planning objective must be between 10 and 4000 characters.");
@@ -112,7 +135,9 @@ export async function runPlanningSession(input: {
     ? "live"
     : input.providers.every((provider) => provider.mode === "ollama")
       ? "ollama"
-      : "mock";
+      : input.providers.every((provider) => provider.mode === "mock")
+        ? "mock"
+        : (() => { throw new Error("Planning requires all three Council seats to use the same explicit provider mode."); })();
   const run = input.store.createRun({
     question: objective,
     context: "Implementation planning session. Seats coordinate through the Blackboard. Forge is not authorized to apply changes.",
@@ -169,10 +194,14 @@ export async function runPlanningSession(input: {
       tool,
       objective,
       runId,
+      store: input.store,
       board: input.board,
       queue,
       signal: input.signal
     })));
+    const researchWarnings = researched.flatMap((item) => item.researchFailure
+      ? [`${item.lease.workItem.seatId}: ${item.researchFailure}`]
+      : []);
 
     for (const item of researched) {
       const noteEventId = await recordPrivateDraft(input.store, runId, item.proposal);
@@ -262,7 +291,7 @@ export async function runPlanningSession(input: {
     if (!view.confidence) throw new Error("Workspace did not keep the chamber confidence signals.");
     await input.store.appendEvent(runId, {
       type: "run.completed",
-      payload: { confidenceBand: synthesis.confidenceBand, forgeAuthority: "none" }
+      payload: { confidenceBand: synthesis.confidenceBand, forgeAuthority: "none", researchWarnings }
     });
     await input.store.setStatus(runId, "completed");
     return {
@@ -278,7 +307,8 @@ export async function runPlanningSession(input: {
       parallelResearch: true,
       forgeInvoked: false,
       forgeAuthority: "none",
-      tool: tool.name
+      tool: tool.name,
+      researchWarnings
     };
   } catch (error) {
     const message = input.signal?.aborted ? "Run cancelled." : messageOf(error);
@@ -298,24 +328,46 @@ async function researchSeat(input: {
   tool: PlanningTool;
   objective: string;
   runId: string;
+  store: RunStore;
   board: RunStoreBlackboardAdapter;
   queue: BlackboardWorkQueue;
   signal?: AbortSignal;
-}): Promise<{ lease: SeatWorkLease; proposal: Proposal; hits: PlanningToolHit[] }> {
+}): Promise<{ lease: SeatWorkLease; proposal: Proposal; hits: PlanningToolHit[]; researchFailure?: string }> {
   try {
     throwIfAborted(input.signal);
     const seatId = input.lease.workItem.seatId;
     const shared = await input.board.readCouncilWorkspace({ runId: input.runId });
-    const hits = (await input.tool.search({ seatId, query: input.objective })).slice(0, 3);
+    let hits: PlanningToolHit[] = [];
+    let researchFailure: string | undefined;
+    try {
+      hits = (await input.tool.search({ seatId, query: input.objective })).slice(0, 3);
+      await input.store.appendEvent(input.runId, {
+        type: "research.completed",
+        agentId: seatId,
+        payload: { query: input.objective, source: input.tool.name, itemCount: hits.length, status: "ok" }
+      });
+    } catch (error) {
+      if (input.signal?.aborted || isRunCancellation(error)) throw error;
+      researchFailure = messageOf(error);
+      await input.store.appendEvent(input.runId, {
+        type: "research.failed",
+        agentId: seatId,
+        payload: { query: input.objective, source: input.tool.name, status: "partial", message: researchFailure }
+      });
+    }
     const evidence = bundleFromHits(hits, input.objective);
+    const context = [
+      digestForSeat(shared, seatId),
+      ...(researchFailure ? [`LIVE RESEARCH FAILURE: ${researchFailure}. No evidence was retrieved from this seat's configured source. Do not invent sources or citations; state this limitation.`] : [])
+    ].join("\n\n");
     const proposal = await input.providersBySeat.get(seatId)!.propose({
       question: input.objective,
-      context: digestForSeat(shared, seatId),
+      context,
       peers: [],
       ...(evidence ? { evidence } : {}),
       signal: input.signal
     });
-    return { lease: input.lease, proposal, hits };
+    return { lease: input.lease, proposal, hits, ...(researchFailure ? { researchFailure } : {}) };
   } catch (error) {
     await input.queue.fail({ leaseId: input.lease.leaseId, reason: messageOf(error), retryable: false });
     throw error;

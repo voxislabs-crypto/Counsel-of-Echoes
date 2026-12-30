@@ -264,7 +264,7 @@ export const boardEvidenceSchema = z.object({
   evidenceId: id,
   scopeId: id,
   seatId: z.enum(["gpt", "claude", "grok"]).nullable(),
-  sourceKind: z.enum(["wikipedia", "reddit", "scholar", "fixture", "tool"]),
+  sourceKind: z.enum(["wikipedia", "reddit", "scholar", "hackernews", "fixture", "tool"]),
   title: shortText,
   excerpt: z.string().trim().min(1).max(800),
   url: z.string().trim().url().max(500).nullable(),
@@ -425,6 +425,27 @@ export const collaborationEventPayloadSchemas = {
     }).strict(),
     reason: z.string().trim().min(1).max(2000),
     protocolAssigned: z.boolean(),
+    recordedAt: z.string().datetime()
+  }).strict(),
+  "collaboration.council.orchestration.round.reset": z.object({
+    schemaVersion: z.literal(1),
+    reason: z.enum(["user_interjection", "seat_selection", "judge_release"]),
+    recordedAt: z.string().datetime()
+  }).strict(),
+  "collaboration.council.orchestration.preference.recorded": z.object({
+    schemaVersion: z.literal(1),
+    preferredSeat: z.enum(["model_a", "model_b", "model_c"]).nullable(),
+    recordedAt: z.string().datetime()
+  }).strict(),
+  "council.loop.blackboard.entry.recorded": z.object({
+    schemaVersion: z.literal(1),
+    entry: z.object({
+      id: z.string().regex(/^b[1-9][0-9]*$/),
+      seat: z.string().trim().min(1).max(80),
+      text: z.string().trim().min(1).max(4000),
+      references: z.array(z.string().trim().min(1).max(160)).max(30),
+      timestamp: z.number().int().nonnegative()
+    }).strict(),
     recordedAt: z.string().datetime()
   }).strict(),
   "collaboration.council.provider.call.recorded": z.object({

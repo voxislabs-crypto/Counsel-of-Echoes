@@ -71,8 +71,7 @@ export async function fetchWikipediaExcerpt(title: string, signal?: AbortSignal)
   return extract;
 }
 
-// Strategist retrieval. Uses the Wikipedia client above. A failed search
-// returns no items so a down API does not fail the council run.
+// Strategist retrieval. Source failures are surfaced so production runs cannot confuse an outage with an empty search.
 export async function loadWikipediaEvidence(
   query: string,
   client?: WikipediaClient,
@@ -88,6 +87,6 @@ export async function loadWikipediaEvidence(
     return collectEvidenceItems(leads, "wikipedia", (lead) => excerpt(lead.title, signal), client?.now);
   } catch (error) {
     if (isRunCancellation(error)) throw error;
-    return { items: [], failed: 0 };
+    return { items: [], failed: 1, error: error instanceof Error ? error.message : "Wikipedia retrieval failed." };
   }
 }

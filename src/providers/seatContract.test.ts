@@ -4,62 +4,51 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { getEnabledAgentIds } from "../core/agents.js";
-import { createBoundProviders, createProviderForAgent, createProviders, type RuntimeConfig } from "./index.js";
+import { createBoundProviders, createProviderForAgent, createProviders, readProviderMode, type RuntimeConfig } from "./index.js";
 import { ProviderRegistry } from "./registry.js";
 import type { CouncilProvider } from "./types.js";
 
 const seats = ["gpt", "claude", "grok"] as const;
 
-test("includeVoxis cannot add a seat in mock, live, or ollama mode", () => {
-  for (const providerMode of ["mock", "live", "ollama"] as const) {
-    const providers = createProviders(config({ providerMode, includeVoxis: true }));
-    assertSeats(providers);
-  }
-  assert.deepEqual(getEnabledAgentIds(true), [...seats]);
-  assert.deepEqual(getEnabledAgentIds(false), [...seats]);
+test("provider mode defaults to live and only selects mock explicitly", () => {
+  assert.equal(readProviderMode(undefined), "live");
+  assert.equal(readProviderMode("live"), "live");
+  assert.equal(readProviderMode("mock"), "mock");
+  assert.throws(() => readProviderMode("unexpected"), /Unsupported COE_PROVIDER_MODE/);
 });
 
-test("legacy live mode keeps three seats when keys are missing", () => {
-  const none = createProviders(config({ providerMode: "live", includeVoxis: true }));
-  assertSeats(none);
-  assert.deepEqual(none.map(describe), [
-    ["gpt", "mock"],
-    ["claude", "mock"],
-    ["grok", "mock"]
-  ]);
-
-  const one = createProviders(config({
-    providerMode: "live",
-    includeVoxis: true,
-    openAiKey: "sk-openai"
-  }));
-  assert.deepEqual(one.map(describe), [
-    ["gpt", "live"],
-    ["claude", "mock"],
-    ["grok", "mock"]
-  ]);
-
-  const two = createProviders(config({
-    providerMode: "live",
-    includeVoxis: true,
-    openAiKey: "sk-openai",
-    anthropicKey: "sk-anthropic"
-  }));
-  assert.deepEqual(two.map(describe), [
-    ["gpt", "live"],
-    ["claude", "live"],
-    ["grok", "mock"]
-  ]);
-  assert.equal(two.some((provider) => provider.agentId === "voxis"), false);
-
-  const three = createProviders(config({
+test("includeVoxis cannot add a seat in mock, live, or ollama mode", () => {
+  const mock = createProviders(config({ providerMode: "mock", includeVoxis: true }));
+  const ollama = createProviders(config({ providerMode: "ollama", includeVoxis: true }));
+  const live = createProviders(config({
     providerMode: "live",
     includeVoxis: true,
     openAiKey: "sk-openai",
     anthropicKey: "sk-anthropic",
     xAiKey: "sk-xai"
   }));
-  assert.deepEqual(three.map(describe), [
+  for (const providers of [mock, live, ollama]) assertSeats(providers);
+  assert.deepEqual(getEnabledAgentIds(true), [...seats]);
+  assert.deepEqual(getEnabledAgentIds(false), [...seats]);
+});
+
+test("live mode fails closed instead of substituting mock seats", () => {
+  assert.throws(
+    () => createProviders(config({ providerMode: "live", includeVoxis: true })),
+    /credentials are missing for the gpt seat/
+  );
+  assert.throws(
+    () => createProviders(config({ providerMode: "live", openAiKey: "sk-openai" })),
+    /credentials are missing for the claude seat/
+  );
+
+  const live = createProviders(config({
+    providerMode: "live",
+    openAiKey: "sk-openai",
+    anthropicKey: "sk-anthropic",
+    xAiKey: "sk-xai"
+  }));
+  assert.deepEqual(live.map(describe), [
     ["gpt", "live"],
     ["claude", "live"],
     ["grok", "live"]

@@ -109,8 +109,34 @@ export class CouncilLoopHost {
         if (Number.isInteger(item.index) && item.index >= 0 && item.entry) indexedLog.set(item.index, item.entry);
       }
       let pendingBids: import("./types.js").Bid[] = [];
+      let round: Turn[] = [];
+      let replayedBlackboard: import("./types.js").BlackboardEntry[] = [];
+      let hasBlackboardEvents = false;
       const failedSeats = new Set<import("./types.js").CouncilLoopSeat>();
       for (const event of run.events) {
+        if (event.type === "council.loop.blackboard.entry.recorded") {
+          hasBlackboardEvents = true;
+          const entry = event.payload.entry as import("./types.js").BlackboardEntry;
+          replayedBlackboard.push({ ...entry, references: [...entry.references] });
+        }
+        if (event.type === "collaboration.council.orchestration.round.reset") {
+          round = [];
+        } else if (event.type === "council.loop.turn.recorded" && event.payload.turn && typeof event.payload.turn === "object") {
+          round.push({ ...(event.payload.turn as Turn) });
+        } else if (event.type === "collaboration.conversation.turn.recorded") {
+          const actor = event.payload.actorId;
+          const seat = actor === "gpt" ? "model_a" : actor === "claude" ? "model_b" : actor === "grok" ? "model_c" : actor === "user" ? "user" : null;
+          if (seat) round.push({
+            id: event.payload.turnId as string,
+            seat,
+            text: event.payload.text as string,
+            stance: event.payload.stance as string,
+            confidence: event.payload.confidence as number,
+            move: event.payload.move as Turn["move"],
+            replyTo: event.payload.replyTo as string,
+            ...(typeof event.payload.urgency === "number" ? { urgency: event.payload.urgency } : {})
+          });
+        }
         if (event.type === "council.loop.seat.failed" &&
             (event.payload.seat === "model_a" || event.payload.seat === "model_b" || event.payload.seat === "model_c")) {
           failedSeats.add(event.payload.seat);
@@ -125,7 +151,13 @@ export class CouncilLoopHost {
             pendingBids.push({ ...bid });
             indexedLog.set(indexes[index]!, { kind: "bid", bid: { ...bid } });
           });
+        } else if (event.type === "collaboration.council.orchestration.preference.recorded") {
+          const preferredSeat = event.payload.preferredSeat;
+          snapshot = { ...snapshot, preferredNextSeat:
+            preferredSeat === "model_a" || preferredSeat === "model_b" || preferredSeat === "model_c"
+              ? preferredSeat : null };
         } else if (event.type === "collaboration.council.orchestration.selection.recorded") {
+          snapshot = { ...snapshot, preferredNextSeat: null };
           const bid = event.payload.bid as import("./types.js").Bid;
           indexedLog.set(event.payload.logIndex as number, {
             kind: "selection",
@@ -143,7 +175,9 @@ export class CouncilLoopHost {
       }
       snapshot = {
         ...snapshot,
+        round,
         pendingBids,
+        ...(hasBlackboardEvents ? { blackboard: replayedBlackboard } : {}),
         failedSeats: [...failedSeats],
         log: [...indexedLog.entries()].sort(([left], [right]) => left - right).map(([, entry]) => entry)
       };
@@ -220,6 +254,20 @@ export class CouncilLoopHost {
       if (type === "collaboration.council.orchestration.selection.recorded" && this.store) {
         await this.store.appendEvent(runId, {
           type: "collaboration.council.orchestration.selection.recorded",
+          payload: { schemaVersion: 1, ...payload, recordedAt: new Date().toISOString() }
+        });
+        return;
+      }
+      if (type === "collaboration.council.orchestration.preference.recorded" && this.store) {
+        await this.store.appendEvent(runId, {
+          type: "collaboration.council.orchestration.preference.recorded",
+          payload: { schemaVersion: 1, ...payload, recordedAt: new Date().toISOString() }
+        });
+        return;
+      }
+      if (type === "council.loop.blackboard.entry.recorded" && this.store) {
+        await this.store.appendEvent(runId, {
+          type: "council.loop.blackboard.entry.recorded",
           payload: { schemaVersion: 1, ...payload, recordedAt: new Date().toISOString() }
         });
         return;
@@ -337,6 +385,20 @@ export class CouncilLoopHost {
         });
         return;
       }
+      if (type === "collaboration.council.orchestration.preference.recorded" && this.store) {
+        await this.store.appendEvent(runId, {
+          type: "collaboration.council.orchestration.preference.recorded",
+          payload: { schemaVersion: 1, ...payload, recordedAt: new Date().toISOString() }
+        });
+        return;
+      }
+      if (type === "council.loop.blackboard.entry.recorded" && this.store) {
+        await this.store.appendEvent(runId, {
+          type: "council.loop.blackboard.entry.recorded",
+          payload: { schemaVersion: 1, ...payload, recordedAt: new Date().toISOString() }
+        });
+        return;
+      }
       if (type === "council.loop.judge.decision") {
         const decision = payload.decision;
         const source = payload.source;
@@ -443,6 +505,7 @@ export class CouncilLoopHost {
     const {
       transcript: _transcript,
       dialogue: _dialogue,
+      round: _round,
       scratch: _scratch,
       judgeNotes: _judgeNotes,
       judgeDecision: _judgeDecision,
