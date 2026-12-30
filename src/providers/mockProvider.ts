@@ -87,9 +87,62 @@ export class MockProvider implements CouncilProvider {
     );
   }
 
-  async respond(_prompt: string, signal?: AbortSignal): Promise<string> {
+  async respond(prompt: string, signal?: AbortSignal): Promise<string> {
     throwIfAborted(signal);
-    return "Mock seats do not produce Council seat findings.";
+    if (!prompt.includes("convert the completed three-seat Council planning session")) {
+      return "Mock seats do not produce Council seat findings.";
+    }
+
+    const marker = "Council planning evidence:";
+    const markerIndex = prompt.lastIndexOf(marker);
+    let objective = "Complete the requested deliverable with a verified result.";
+    if (markerIndex >= 0) {
+      try {
+        const evidence = JSON.parse(prompt.slice(markerIndex + marker.length).trim()) as { objective?: unknown };
+        if (typeof evidence.objective === "string" && evidence.objective.trim()) {
+          objective = evidence.objective.trim().slice(0, 4000);
+        }
+      } catch {
+        // The deterministic mock plan remains usable even when prompt evidence cannot be parsed.
+      }
+    }
+
+    return JSON.stringify({
+      objective,
+      phases: [{
+        key: "deliver",
+        title: "Deliver the requested result",
+        description: "Produce the smallest useful deliverable and verify it.",
+        dependsOnPhaseKeys: [],
+        acceptanceCriteria: [],
+        required: true
+      }],
+      tasks: [{
+        key: "produce",
+        phaseKey: "deliver",
+        title: "Produce and verify the deliverable",
+        description: "Carry out the requested work within the approved scope, record the resulting artifact, and verify it against the stated objective.",
+        dependsOnTaskKeys: [],
+        requiredCapabilities: ["reasoning", "structured_output", "independent_verification"],
+        resources: [],
+        inputArtifactRefs: [],
+        outputContracts: [{ key: "deliverable", description: "A concrete result addressing the objective.", required: true }],
+        acceptanceCriteria: [{
+          key: "objective_met",
+          description: "The resulting artifact addresses the objective and passes an independent review.",
+          verificationMethod: "independent_review",
+          required: true
+        }],
+        recommendedTarget: "council",
+        priority: 80,
+        required: true
+      }],
+      resources: [],
+      constraints: ["Do not perform external side effects or deployment."],
+      assumptions: ["The first release should be the smallest useful end-to-end result."],
+      openQuestions: [],
+      blockingClarifications: []
+    });
   }
 }
 
