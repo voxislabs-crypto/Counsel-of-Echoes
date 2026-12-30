@@ -5,6 +5,7 @@ import type { RunRecord } from "../core/schemas.js";
 import { throwIfAborted } from "../providers/providerSignal.js";
 import { chamberScopeId } from "./chamberWorkspace.js";
 import { RunStore } from "../store/runStore.js";
+import { ProjectExecutionGraphStore, type ProjectExecutionState } from "./projectExecutionGraph.js";
 import { RunStoreBlackboardAdapter } from "./collaborationBlackboard.js";
 import { runPlanningSession, type PlanningResult, type PlanningTool } from "./planningOrchestrator.js";
 import {
@@ -86,6 +87,44 @@ export async function runProjectExecutionGraphPlanningSession(input: {
     ...(input.signal ? { signal: input.signal } : {})
   });
   return { planning, proposal };
+}
+export async function persistProjectExecutionGraphProposal(input: {
+  store: RunStore;
+  board: RunStoreBlackboardAdapter;
+  proposal: Extract<ProjectExecutionGraphPlanningResult, { status: "proposed" }>;
+  proposedAt: string;
+}): Promise<ProjectExecutionState> {
+  const run = input.store.getRun(input.proposal.sourceRunId);
+  if (!run || run.status !== "completed") {
+    throw new Error("Only a completed Council planning run can back a persisted project proposal.");
+  }
+  const existingProposalEvent = run.events.find((event) => event.type === "collaboration.project.graph.proposed" && (event.payload.graph as { projectId?: string } | undefined)?.projectId === input.proposal.graph.projectId);
+  const isExactPersistedRetry = Boolean(existingProposalEvent) && run.events.length === input.proposal.planningRunEventCount + 1 && (existingProposalEvent!.payload.provenance as { draftHash?: string } | undefined)?.draftHash === input.proposal.draftHash;
+  if (run.events.length !== input.proposal.planningRunEventCount && !isExactPersistedRetry) {
+    throw new Error("Council planning run changed after proposal generation; regenerate the proposal before persistence.");
+  }
+  if (input.proposal.graph.runId !== run.runId ||
+      input.proposal.graph.scopeId !== chamberScopeId(run.runId)) {
+    throw new Error("Project proposal graph identity does not match its source Council run and chamber scope.");
+  }
+  const binding = run.configurationSnapshot?.find((item) => item.seatId === input.proposal.planner.seatId);
+  if (!binding ||
+      binding.providerId !== input.proposal.planner.providerId ||
+      binding.modelId !== input.proposal.planner.modelId) {
+    throw new Error("Project proposal planner identity does not match the selected seat's persisted provider snapshot.");
+  }
+  return new ProjectExecutionGraphStore(input.board).persistProposal({
+    graph: input.proposal.graph,
+    provenance: {
+      schemaVersion: 1,
+      sourceRunId: run.runId,
+      sourceEventCount: input.proposal.planningRunEventCount,
+      sourceHeadSeq: input.proposal.planningRunEventCount - 1,
+      draftHash: input.proposal.draftHash,
+      planner: { ...input.proposal.planner, seatId: input.proposal.planner.seatId as typeof councilSeatIds[number] },
+      proposedAt: input.proposedAt
+    }
+  });
 }
 export async function proposeProjectExecutionGraph(input: {
   store: RunStore;

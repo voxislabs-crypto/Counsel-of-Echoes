@@ -13,7 +13,7 @@ import {
   type ProjectExecutionGraphDraft,
   type ProjectGraphCompilePolicy
 } from "./projectExecutionGraphDraft.js";
-import { proposeProjectExecutionGraph, runProjectExecutionGraphPlanningSession } from "./projectExecutionGraphPlanner.js";
+import { persistProjectExecutionGraphProposal, proposeProjectExecutionGraph, runProjectExecutionGraphPlanningSession } from "./projectExecutionGraphPlanner.js";
 
 class JsonPlanner extends MockProvider {
   calls = 0;
@@ -369,4 +369,78 @@ test("one-call planning rejects an unbound planner before creating a Council run
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+
+test("Council graph proposals persist with run, planner, and draft provenance and exact retries are idempotent", async () => {
+  await withCompletedPlanningRun(async ({ store, runId, policy, eventCount }) => {
+    const planner = new JsonPlanner(JSON.stringify(makeDraft()));
+    const proposal = await proposeProjectExecutionGraph({
+      store,
+      planningRunId: runId,
+      planner,
+      policy
+    });
+    assert.equal(proposal.status, "proposed");
+    if (proposal.status !== "proposed") return;
+
+    const board = new RunStoreBlackboardAdapter(store);
+    const persisted = await persistProjectExecutionGraphProposal({
+      store,
+      board,
+      proposal,
+      proposedAt: "2026-12-30T17:45:00.000Z"
+    });
+    assert.equal(persisted.status, "proposed");
+    assert.equal(persisted.runId, runId);
+    assert.equal(persisted.proposalProvenance?.sourceRunId, runId);
+    assert.equal(persisted.proposalProvenance?.sourceEventCount, eventCount);
+    assert.equal(persisted.proposalProvenance?.sourceHeadSeq, eventCount - 1);
+    assert.equal(persisted.proposalProvenance?.draftHash, proposal.draftHash);
+    assert.deepEqual(persisted.proposalProvenance?.planner, proposal.planner);
+    assert.equal(persisted.approvedBy, null);
+
+    const afterFirstPersistence = store.getRun(runId);
+    assert.ok(afterFirstPersistence);
+    assert.equal(afterFirstPersistence.events.length, eventCount + 1);
+    assert.equal(afterFirstPersistence.events.at(-1)?.type, "collaboration.project.graph.proposed");
+
+    const retry = await persistProjectExecutionGraphProposal({
+      store,
+      board,
+      proposal,
+      proposedAt: "2026-12-30T17:45:00.000Z"
+    });
+    assert.deepEqual(retry, persisted);
+    assert.equal(store.getRun(runId)?.events.length, eventCount + 1);
+  });
+});
+
+test("Council proposal persistence rejects a provider snapshot substitution", async () => {
+  await withCompletedPlanningRun(async ({ store, runId, policy }) => {
+    const planner = new JsonPlanner(JSON.stringify(makeDraft()));
+    const proposal = await proposeProjectExecutionGraph({
+      store,
+      planningRunId: runId,
+      planner,
+      policy
+    });
+    assert.equal(proposal.status, "proposed");
+    if (proposal.status !== "proposed") return;
+
+    const substituted = {
+      ...proposal,
+      planner: { ...proposal.planner, modelId: "different-unrecorded-model" }
+    };
+    await assert.rejects(
+      () => persistProjectExecutionGraphProposal({
+        store,
+        board: new RunStoreBlackboardAdapter(store),
+        proposal: substituted,
+        proposedAt: "2026-12-30T17:45:00.000Z"
+      }),
+      /does not match the selected seat's persisted provider snapshot/
+    );
+    assert.equal(store.getRun(runId)?.events.some((event) => event.type === "collaboration.project.graph.proposed"), false);
+  });
 });

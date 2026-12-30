@@ -287,7 +287,7 @@ export function topologicalOrder(
 
 
 export const projectExecutionTransitionSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("approved"), approvedBy: shortText(200), approvedAt: z.string().datetime() }).strict(),
+  z.object({ kind: z.literal("approved"), approvedBy: shortText(200), approvedAt: z.string().datetime(), draftHash: z.string().regex(/^[a-f0-9]{64}$/i).nullable().default(null) }).strict(),
   z.object({ kind: z.literal("project_started"), startedAt: z.string().datetime() }).strict(),
   z.object({ kind: z.literal("phase_started"), phaseId: id, startedAt: z.string().datetime() }).strict(),
   z.object({
@@ -343,3 +343,41 @@ export const projectExecutionTransitionEventSchema = z.object({
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["nextVersion"], message: "Project graph version must advance exactly once per transition." });
   }
 });
+
+
+export const projectGraphProposalProvenanceSchema = z.object({
+  schemaVersion: z.literal(1),
+  sourceRunId: id,
+  sourceEventCount: z.number().int().positive(),
+  sourceHeadSeq: z.number().int().nonnegative(),
+  draftHash: z.string().regex(/^[a-f0-9]{64}$/i),
+  planner: z.object({
+    seatId: z.enum(["gpt", "claude", "grok"]),
+    providerId: shortText(120),
+    modelId: shortText(200)
+  }).strict(),
+  proposedAt: z.string().datetime()
+}).strict().superRefine((provenance, context) => {
+  if (provenance.sourceHeadSeq !== provenance.sourceEventCount - 1) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["sourceHeadSeq"],
+      message: "Source run head sequence must match its event count."
+    });
+  }
+});
+
+export const projectExecutionGraphProposalEventSchema = z.object({
+  graph: projectExecutionGraphSchema,
+  provenance: projectGraphProposalProvenanceSchema
+}).strict().superRefine((event, context) => {
+  if (event.graph.runId !== event.provenance.sourceRunId) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["provenance", "sourceRunId"],
+      message: "Proposal provenance must reference the graph's source run."
+    });
+  }
+});
+
+export type ProjectGraphProposalProvenance = z.infer<typeof projectGraphProposalProvenanceSchema>;

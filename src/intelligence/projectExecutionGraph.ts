@@ -5,6 +5,9 @@ import { validateCollaborationEventPayload } from "./collaborationSchemas.js";
 import {
   projectExecutionGraphSchema,
   projectExecutionTransitionEventSchema,
+  projectExecutionGraphProposalEventSchema,
+  projectGraphProposalProvenanceSchema,
+  type ProjectGraphProposalProvenance,
   projectExecutionTransitionSchema,
   type ProjectExecutionGraph,
   type ProjectTask
@@ -39,6 +42,7 @@ export type ProjectExecutionState = {
   runId: string;
   scopeId: string;
   graph: ProjectExecutionGraph;
+  proposalProvenance: ProjectGraphProposalProvenance | null;
   version: number;
   status: ProjectStatus;
   approvedBy: string | null;
@@ -84,7 +88,7 @@ export class ProjectExecutionGraphStore {
     const graph = projectExecutionGraphSchema.parse(graphInput);
     const history = await this.readHistory(graph.runId);
     const existingEvent = history.events.find((event) =>
-      event.type === "collaboration.project.graph.created" &&
+      (event.type === "collaboration.project.graph.created" || event.type === "collaboration.project.graph.proposed") &&
       (event.payload.graph as { projectId?: string } | undefined)?.projectId === graph.projectId
     );
 
@@ -112,6 +116,60 @@ export class ProjectExecutionGraphStore {
     return created;
   }
 
+  async persistProposal(input: {
+    graph: ProjectExecutionGraph;
+    provenance: ProjectGraphProposalProvenance;
+  }): Promise<ProjectExecutionState> {
+    const graph = projectExecutionGraphSchema.parse(input.graph);
+    const provenance = projectGraphProposalProvenanceSchema.parse(input.provenance);
+    const payload = projectExecutionGraphProposalEventSchema.parse({ graph, provenance });
+    if (graph.runId !== provenance.sourceRunId) {
+      throw new Error("Proposal source run must match the project graph run.");
+    }
+
+    const history = await this.readHistory(graph.runId);
+    const existingProposal = history.events.find((event) =>
+      event.type === "collaboration.project.graph.proposed" &&
+      (event.payload.graph as { projectId?: string } | undefined)?.projectId === graph.projectId
+    );
+    if (existingProposal) {
+      if (!validateCollaborationEventPayload(existingProposal.type, existingProposal.payload)) {
+        throw new Error("Persisted project proposal failed schema validation.");
+      }
+      const existingPayload = projectExecutionGraphProposalEventSchema.parse(existingProposal.payload);
+      if (JSON.stringify(existingPayload.graph) !== JSON.stringify(graph) ||
+          JSON.stringify(existingPayload.provenance) !== JSON.stringify(provenance)) {
+        throw new Error("Project ID already has a different immutable proposal or provenance record.");
+      }
+      const existing = await this.read(graph.runId, graph.projectId);
+      if (!existing) throw new Error("Persisted project proposal could not be replayed.");
+      return existing;
+    }
+
+    const existingCreated = history.events.find((event) =>
+      event.type === "collaboration.project.graph.created" &&
+      (event.payload.graph as { projectId?: string } | undefined)?.projectId === graph.projectId
+    );
+    if (existingCreated) {
+      throw new Error("Project graph already exists without proposal provenance; a planner proposal cannot be attached after creation.");
+    }
+    if (history.headSeq !== provenance.sourceHeadSeq) {
+      throw new Error("Source Council run changed after the proposal was prepared; regenerate the proposal against the current run head.");
+    }
+
+    await this.blackboard.append({
+      runId: graph.runId,
+      idempotencyKey: "project-graph:" + graph.projectId + ":proposal:" + provenance.draftHash,
+      expectedLastSeq: history.headSeq,
+      event: {
+        type: "collaboration.project.graph.proposed",
+        payload
+      }
+    });
+    const persisted = await this.read(graph.runId, graph.projectId);
+    if (!persisted) throw new Error("Project proposal was appended but could not be replayed.");
+    return persisted;
+  }
   async read(runId: string, projectId: string): Promise<ProjectExecutionState | null> {
     const history = await this.readHistory(runId);
     return this.projectHistory(history, runId, projectId);
@@ -124,13 +182,32 @@ export class ProjectExecutionGraphStore {
     approvedAt: string;
     actionId?: string;
   }): Promise<ProjectExecutionState> {
+    const state = await this.requireState(input.runId, input.projectId);
     return this.transition(input, {
       kind: "approved",
       approvedBy: input.approvedBy,
-      approvedAt: input.approvedAt
-    });
+      approvedAt: input.approvedAt,
+      draftHash: state.proposalProvenance?.draftHash ?? null
+    }, state.version);
   }
 
+  async approveProposal(input: {
+    runId: string;
+    projectId: string;
+    expectedDraftHash: string;
+    approvedBy: string;
+    approvedAt: string;
+    actionId?: string;
+  }): Promise<ProjectExecutionState> {
+    const state = await this.requireState(input.runId, input.projectId);
+    if (!state.proposalProvenance) {
+      throw new Error("Project graph has no persisted Council proposal provenance to approve.");
+    }
+    if (state.proposalProvenance.draftHash !== input.expectedDraftHash) {
+      throw new Error("Approval draft hash does not match the currently persisted proposal.");
+    }
+    return this.approve(input);
+  }
   async startProject(input: {
     runId: string;
     projectId: string;
@@ -409,26 +486,49 @@ export class ProjectExecutionGraphStore {
 
   private projectHistory(history: History, runId: string, projectId: string): ProjectExecutionState | null {
     const created = history.events.find((event) =>
-      event.type === "collaboration.project.graph.created" &&
+      (event.type === "collaboration.project.graph.created" || event.type === "collaboration.project.graph.proposed") &&
       (event.payload.graph as { projectId?: string; runId?: string } | undefined)?.projectId === projectId
     );
     if (!created) return null;
     if (!validateCollaborationEventPayload(created.type, created.payload)) {
-      throw new Error("Persisted project graph creation event failed schema validation.");
+      throw new Error("Persisted project graph creation/proposal event failed schema validation.");
     }
-    const graph = projectExecutionGraphSchema.parse(created.payload.graph);
+
+    let graph: ProjectExecutionGraph;
+    let proposalProvenance: ProjectGraphProposalProvenance | null = null;
+    if (created.type === "collaboration.project.graph.proposed") {
+      const proposal = projectExecutionGraphProposalEventSchema.parse(created.payload);
+      graph = proposal.graph;
+      proposalProvenance = proposal.provenance;
+    } else {
+      graph = projectExecutionGraphSchema.parse(created.payload.graph);
+      const proposalEvent = history.events.find((event) =>
+        event.type === "collaboration.project.graph.proposed" &&
+        (event.payload.graph as { projectId?: string } | undefined)?.projectId === projectId
+      );
+      if (proposalEvent) {
+        if (!validateCollaborationEventPayload(proposalEvent.type, proposalEvent.payload)) {
+          throw new Error("Persisted project proposal provenance failed schema validation.");
+        }
+        const proposal = projectExecutionGraphProposalEventSchema.parse(proposalEvent.payload);
+        if (JSON.stringify(proposal.graph) !== JSON.stringify(graph)) {
+          throw new Error("Persisted project proposal graph differs from the immutable graph definition.");
+        }
+        proposalProvenance = proposal.provenance;
+      }
+    }
     if (graph.runId !== runId) throw new Error("Project graph run identity does not match its event stream.");
 
-    const state = initialProjectExecutionState(graph, created.seq);
+    const state = initialProjectExecutionState(graph, created.seq, proposalProvenance);
     for (const event of history.events) {
       if (event.seq <= created.seq || event.type !== "collaboration.project.execution.transition.recorded") continue;
       if (!validateCollaborationEventPayload(event.type, event.payload)) {
-        throw new Error(`Persisted project transition at event ${event.seq} failed schema validation.`);
+        throw new Error("Persisted project transition at event " + event.seq + " failed schema validation.");
       }
       const payload = projectExecutionTransitionEventSchema.parse(event.payload);
       if (payload.projectId !== projectId) continue;
       if (payload.scopeId !== state.scopeId || payload.expectedVersion !== state.version) {
-        throw new Error(`Project event history is inconsistent at event ${event.seq}.`);
+        throw new Error("Project event history is inconsistent at event " + event.seq + ".");
       }
       applyProjectTransition(state, payload.transition);
       state.version = payload.nextVersion;
@@ -437,11 +537,12 @@ export class ProjectExecutionGraphStore {
     state.cursor.seq = Math.max(state.cursor.seq, history.headSeq);
     return state;
   }
-}
 
+}
 export function initialProjectExecutionState(
   graphInput: ProjectExecutionGraph,
-  createdSeq = 0
+  createdSeq = 0,
+  proposalProvenance: ProjectGraphProposalProvenance | null = null
 ): ProjectExecutionState {
   const graph = projectExecutionGraphSchema.parse(graphInput);
   return {
@@ -450,6 +551,7 @@ export function initialProjectExecutionState(
     runId: graph.runId,
     scopeId: graph.scopeId,
     graph,
+    proposalProvenance,
     version: 1,
     status: "proposed",
     approvedBy: null,
@@ -537,6 +639,10 @@ function applyProjectTransition(state: ProjectExecutionState, transition: Transi
   switch (transition.kind) {
     case "approved": {
       if (state.status !== "proposed") throw new Error("Only a proposed project graph can be approved.");
+      const expectedDraftHash = state.proposalProvenance?.draftHash ?? null;
+      if (transition.draftHash !== expectedDraftHash) {
+        throw new Error("Approval must reference the exact persisted proposal draft hash.");
+      }
       state.status = "approved";
       state.approvedBy = transition.approvedBy;
       state.approvedAt = transition.approvedAt;

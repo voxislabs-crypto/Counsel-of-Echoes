@@ -110,3 +110,13 @@ Planner output is parsed as one bounded JSON object and validated against the dr
 This adapter deliberately does not append graph events. It does not persist or approve the proposal, schedule tasks, invoke Forge, or mutate artifacts. It returns the source planning run ID, planning event count, planner identity, and a canonical draft hash so the caller can present the proposal for explicit user review. Durable proposal persistence, approval UI/route, and subsequent graph-store activation are the next integration slice.
 
 The structured planner also receives a bounded projection of the public shared Blackboard: attributed contributions, findings, peer challenges, evidence, dissent, resolution trace, and confidence. Private seat notes and Judge-private notes are intentionally excluded. The planning adapter fails closed if the source run is incomplete or if the planner provider/model/endpoint does not match the selected seat's recorded run snapshot.
+
+## Durable proposal persistence and explicit approval
+
+`ProjectExecutionGraphStore.persistProposal` appends a typed `collaboration.project.graph.proposed` event to the same source RunStore stream. The proposal provenance records the source run ID, source event count and head sequence, canonical draft hash, selected Council seat/provider/model, and proposal timestamp. The source head sequence is checked before append; a changed source run makes the proposal stale and requires regeneration.
+
+The graph projection replays the proposal event and exposes the provenance alongside the immutable graph. Exact retries are idempotent; a different graph or draft hash cannot reuse the same project identity. The planner-facing `persistProjectExecutionGraphProposal` service also verifies that the source run is still completed, the source cursor has not advanced, and the planner identity still matches the run's provider snapshot. The store compares the authoritative Blackboard head sequence, which advances over private events even though those private payloads are omitted from public replay pages.
+
+Approval is a separate typed transition. `approveProposal` requires the caller to present the expected draft hash, checks it against the currently persisted proposal, and records that hash in the approval transition. The reducer refuses an approval transition whose hash does not match the proposal provenance. Starting the project remains impossible until that approval event is recorded.
+
+This is a persistence and domain-service layer only. Authentication/authorization of the approving human, the HTTP route, the review UI, and any task executor are not yet wired. Passing an actor string to the store is audit attribution, not an authentication mechanism.
