@@ -24,6 +24,19 @@ export type ProjectTaskOutput = {
   sha256: string;
 };
 
+export type ProjectMilestoneReview = {
+  reviewId: string;
+  projectId: string;
+  scopeId: string;
+  phaseId: string;
+  expectedGraphVersion: number;
+  decision: "accept" | "reject" | "request_changes";
+  reviewerUserId: string;
+  reviewerSessionId: string;
+  comment: string;
+  recordedAt: string;
+};
+
 export type ProjectVerificationRecord = {
   ownerKind: "task" | "phase";
   ownerId: string;
@@ -69,6 +82,7 @@ export type ProjectExecutionState = {
     outputs: ProjectTaskOutput[];
   }>;
   verifications: ProjectVerificationRecord[];
+  milestoneReviews: ProjectMilestoneReview[];
   cursor: { runId: string; seq: number };
 };
 
@@ -646,7 +660,20 @@ export class ProjectExecutionGraphStore {
 
     const state = initialProjectExecutionState(graph, created.seq, proposalProvenance);
     for (const event of history.events) {
-      if (event.seq <= created.seq || event.type !== "collaboration.project.execution.transition.recorded") continue;
+      if (event.seq <= created.seq) continue;
+      if (event.type === "collaboration.project.milestone.review.recorded") {
+        if (!validateCollaborationEventPayload(event.type, event.payload)) {
+          throw new Error("Persisted milestone review at event " + event.seq + " failed schema validation.");
+        }
+        const review = event.payload as ProjectMilestoneReview;
+        if (review.projectId !== projectId) continue;
+        if (review.scopeId !== state.scopeId || !state.phases.some((phase) => phase.phaseId === review.phaseId)) {
+          throw new Error("Persisted milestone review at event " + event.seq + " does not match its project scope or phase.");
+        }
+        state.milestoneReviews.push(review);
+        continue;
+      }
+      if (event.type !== "collaboration.project.execution.transition.recorded") continue;
       if (!validateCollaborationEventPayload(event.type, event.payload)) {
         throw new Error("Persisted project transition at event " + event.seq + " failed schema validation.");
       }
@@ -700,6 +727,7 @@ export function initialProjectExecutionState(
       outputs: []
     })),
     verifications: [],
+    milestoneReviews: [],
     cursor: { runId: graph.runId, seq: createdSeq }
   };
 }

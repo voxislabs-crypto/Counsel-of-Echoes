@@ -154,6 +154,44 @@ export function mountProjectGraphs() {
     }
   }
 
+  async function submitMilestoneReview(phaseId, decision, comment) {
+    if (busy || !current) return;
+    const trimmedComment = String(comment ?? "").trim();
+    if (decision !== "accept" && !trimmedComment) {
+      setStatus("Add a comment explaining the rejection or requested changes.", true);
+      return;
+    }
+    setBusy(true, "Recording milestone review...");
+    try {
+      const sessionResponse = await fetch("/api/auth/session", { cache: "no-store" });
+      const session = await sessionResponse.json().catch(() => ({}));
+      if (!sessionResponse.ok || typeof session.csrfToken !== "string") {
+        throw new Error(session.message ?? "A local review session could not be established.");
+      }
+      const response = await fetch(
+        `/api/project-graphs/${encodeURIComponent(current.runId)}/${encodeURIComponent(current.projectId)}/milestones/${encodeURIComponent(phaseId)}/reviews`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-COE-CSRF": session.csrfToken },
+          body: JSON.stringify({ decision, comment: trimmedComment, expectedGraphVersion: current.version })
+        }
+      );
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message ?? "Milestone review failed.");
+      const refresh = await fetch(`/api/project-graphs/${encodeURIComponent(current.runId)}/${encodeURIComponent(current.projectId)}`);
+      const refreshed = await refresh.json().catch(() => ({}));
+      if (!refresh.ok) throw new Error(refreshed.message ?? "Review was recorded, but the project projection could not be refreshed.");
+      current = refreshed.project;
+      remember(current);
+      renderProject(current);
+      setStatus(`Milestone review recorded: ${decision.replaceAll("_", " ")}. This decision does not grant execution authority.`, false);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Milestone review failed.", true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function renderClarifications(data) {
     result.replaceChildren();
     const card = make("section", "project-clarifications");
@@ -240,6 +278,30 @@ export function mountProjectGraphs() {
         const criteria = graph.acceptanceCriteria.filter((item) => phase.acceptanceCriterionIds.includes(item.criterionId));
         card.append(make("h4", "", "Phase acceptance"));
         appendList(card, criteria.map((item) => item.description));
+      }
+      const reviews = (project.milestoneReviews ?? []).filter((item) => item.phaseId === phase.phaseId);
+      const latestReview = reviews.at(-1);
+      if (latestReview) {
+        card.append(make("h4", "", "Milestone review"));
+        card.append(make("p", "project-task-meta", `${latestReview.decision.replaceAll("_", " ")} · ${latestReview.reviewerUserId} · ${latestReview.recordedAt}`));
+        if (latestReview.comment) card.append(make("p", "project-description", latestReview.comment));
+      }
+      if (phaseState?.status === "completed") {
+        const reviewPanel = make("div", "project-milestone-review");
+        reviewPanel.append(make("h4", "", latestReview?.decision === "accept" ? "Accepted milestone" : "Review completed phase"));
+        const comment = make("textarea", "project-review-comment");
+        comment.rows = 3;
+        comment.maxLength = 4000;
+        comment.placeholder = "Required for Reject or Request Changes. Explain what needs attention.";
+        const actions = make("div", "project-review-actions");
+        for (const [decision, label] of [["accept", "Accept"], ["reject", "Reject"], ["request_changes", "Request Changes"]]) {
+          const button = make("button", "ghost-button", label);
+          button.type = "button";
+          button.addEventListener("click", () => void submitMilestoneReview(phase.phaseId, decision, comment.value));
+          actions.append(button);
+        }
+        reviewPanel.append(comment, actions);
+        card.append(reviewPanel);
       }
       result.append(card);
     }

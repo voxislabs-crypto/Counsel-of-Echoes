@@ -43,7 +43,8 @@ async function withGraph(callback: (
   graph: ProjectExecutionGraph,
   artifacts: ProjectArtifactStore,
   ledger: ProjectAutonomyLedger,
-  policy: typeof schedulerPolicy
+  policy: typeof schedulerPolicy,
+  board: RunStoreBlackboardAdapter
 ) => Promise<void>): Promise<void> {
   const directory = await mkdtemp(path.join(tmpdir(), "coe-project-graph-"));
   try {
@@ -58,7 +59,7 @@ async function withGraph(callback: (
     const board = new RunStoreBlackboardAdapter(store);
     const artifacts = new ProjectArtifactStore(path.join(directory, "artifacts"));
     const ledger = new ProjectAutonomyLedger(board);
-    await callback(new ProjectExecutionGraphStore(board, artifacts), run.runId, graph, artifacts, ledger, schedulerPolicy);
+    await callback(new ProjectExecutionGraphStore(board, artifacts), run.runId, graph, artifacts, ledger, schedulerPolicy, board);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -420,6 +421,36 @@ test("legacy caller-authored phase review cannot satisfy required phase closure"
       evidenceRefs: [outputA.artifactRef, outputB.artifactRef, "review:caller-authored"],
       completedAt: at
     }), /no passing evidence/);
+  });
+});
+
+test("milestone review events replay into the project projection with actor and decision history", async () => {
+  await withGraph(async (graphStore, runId, graph, _artifacts, _ledger, _policy, board) => {
+    const created = await graphStore.create(graph);
+    const head = await board.readEvents({ runId, afterSeq: -1, limit: 500 });
+    const review = {
+      schemaVersion: 1 as const,
+      reviewId: "review_milestone_0001",
+      projectId: graph.projectId,
+      scopeId: graph.scopeId,
+      phaseId: "phase_research_01",
+      expectedGraphVersion: created.version,
+      decision: "request_changes" as const,
+      reviewerUserId: "local-user",
+      reviewerSessionId: "123e4567-e89b-42d3-a456-426614174000",
+      comment: "Include the missing evidence comparison.",
+      recordedAt: at
+    };
+    await board.append({
+      runId,
+      expectedLastSeq: head.cursor.seq,
+      idempotencyKey: "project-milestone-review:review_milestone_0001",
+      event: { type: "collaboration.project.milestone.review.recorded", payload: review }
+    });
+    const replayed = await graphStore.read(runId, graph.projectId);
+    assert.ok(replayed);
+    assert.deepEqual(replayed.milestoneReviews, [review]);
+    assert.equal(replayed.version, created.version);
   });
 });
 
