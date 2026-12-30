@@ -301,8 +301,31 @@ test("project graph HTTP flow persists a proposal and requires CSRF plus exact-h
   });
   assert.equal(harness.store.getRun(project.runId)?.events.some((event) => event.type === "collaboration.project.execution.transition.recorded"), false);
 
+  const unauthenticatedApproval = await request(harness, "/api/project-graphs/" + project.runId + "/" + project.projectId + "/approve", {
+    method: "POST",
+    body: { expectedDraftHash: project.proposalProvenance!.draftHash }
+  });
+  assert.equal(unauthenticatedApproval.status, 401);
+
+  const sessionResult = await request(harness, "/api/auth/session");
+  assert.equal(sessionResult.status, 200);
+  assert.match(sessionResult.setCookie ?? "", /^coe_session=/);
+  const cookie = sessionResult.setCookie!.split(";")[0]!;
+  const csrfToken = sessionResult.body.csrfToken as string;
+  assert.match(csrfToken, /^[a-f0-9]{64}$/);
+
+  const invalidCsrf = await request(harness, "/api/project-graphs/" + project.runId + "/" + project.projectId + "/approve", {
+    method: "POST",
+    cookie,
+    csrf: "0".repeat(64),
+    body: { expectedDraftHash: project.proposalProvenance!.draftHash }
+  });
+  assert.equal(invalidCsrf.status, 401);
+
   const wrongHash = await request(harness, "/api/project-graphs/" + project.runId + "/" + project.projectId + "/approve", {
     method: "POST",
+    cookie,
+    csrf: csrfToken,
     body: { expectedDraftHash: "b".repeat(64) }
   });
   assert.equal(wrongHash.status, 409);
@@ -310,13 +333,30 @@ test("project graph HTTP flow persists a proposal and requires CSRF plus exact-h
 
   const approved = await request(harness, "/api/project-graphs/" + project.runId + "/" + project.projectId + "/approve", {
     method: "POST",
+    cookie,
+    csrf: csrfToken,
     body: { expectedDraftHash: project.proposalProvenance!.draftHash }
   });
   assert.equal(approved.status, 200);
   const approvedProject = approved.body.project as typeof project;
   assert.equal(approvedProject.status, "approved");
-  assert.equal(approvedProject.approvedBy, "local-user");
+  assert.match(approvedProject.approvedBy ?? "", /^local-user \(session [a-f0-9-]{36}\)$/i);
   assert.equal(approvedProject.proposalProvenance?.draftHash, project.proposalProvenance?.draftHash);
+
+  const loggedOut = await request(harness, "/api/auth/logout", {
+    method: "POST",
+    cookie,
+    csrf: csrfToken,
+    body: {}
+  });
+  assert.equal(loggedOut.status, 204);
+  const revokedApproval = await request(harness, "/api/project-graphs/" + project.runId + "/" + project.projectId + "/approve", {
+    method: "POST",
+    cookie,
+    csrf: csrfToken,
+    body: { expectedDraftHash: project.proposalProvenance!.draftHash }
+  });
+  assert.equal(revokedApproval.status, 401);
 
   const afterApproval = await request(harness, "/api/project-graphs/" + project.runId + "/" + project.projectId);
   assert.equal(afterApproval.status, 200);
@@ -949,6 +989,7 @@ async function request(
   options: {
     method?: string;
     body?: unknown;
+    cookie?: string;
     host?: string;
     origin?: string;
     omitOrigin?: boolean;
@@ -964,8 +1005,9 @@ async function request(
       typeof options.csrf === "string" ? options.csrf : "1";
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
   if (options.authorization) headers.Authorization = options.authorization;
+  if (options.cookie) headers.Cookie = options.cookie;
   const url = new URL(pathname, harness.base);
-  const result = await new Promise<{ status: number; raw: string }>(
+  const result = await new Promise<{ status: number; raw: string; setCookie?: string }>(
     (resolve, reject) => {
       const request = http.request(
         {
@@ -982,6 +1024,7 @@ async function request(
             resolve({
               status: response.statusCode ?? 0,
               raw: Buffer.concat(chunks).toString("utf8"),
+              setCookie: response.headers["set-cookie"]?.[0],
             }),
           );
         },

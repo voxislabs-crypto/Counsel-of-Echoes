@@ -39,6 +39,7 @@ import {
 import { attachCouncilLoop, CouncilLoopHost } from "../councilLoop/host.js";
 import { createSeatSpeaker } from "../councilLoop/seatCall.js";
 import { isPublicRunEvent } from "./runEventVisibility.js";
+import { LocalSessionAuthority, type SessionAuthority } from "./sessionAuthority.js";
 
 type AppDependencies = {
   council: CouncilService;
@@ -53,6 +54,7 @@ type AppDependencies = {
   conversationalBlackboard?: ConversationalBlackboard;
   sessionBlackboard?: Pick<RunStoreBlackboardAdapter, "readSessionSnapshot" | "readSessionTimeline">;
   projectExecutionRuntime?: ProjectExecutionRuntime;
+  sessionAuthority?: SessionAuthority;
 };
 
 export function createApp({
@@ -68,8 +70,12 @@ export function createApp({
   conversationalBlackboard,
   sessionBlackboard,
   projectExecutionRuntime,
+  sessionAuthority: suppliedSessionAuthority,
 }: AppDependencies) {
   const app = express();
+  const sessionAuthority = suppliedSessionAuthority ?? new LocalSessionAuthority(
+    process.env.COE_LOCAL_USER_ID?.trim() || "local-user",
+  );
   const publicDir = path.resolve(process.cwd(), "public");
 
   app.use((request, response, next) => {
@@ -79,7 +85,7 @@ export function createApp({
       response.status(400).json({ message: "Invalid local Host header." });
       return;
     }
-    if (headers.csrf !== undefined && headers.csrf !== "1") {
+    if (headers.csrf !== undefined && headers.csrf !== "1" && !/^[a-f0-9]{64}$/i.test(headers.csrf)) {
       response
         .status(400)
         .json({ message: "Invalid request security header." });
@@ -97,7 +103,7 @@ export function createApp({
       ["POST", "PUT", "PATCH", "DELETE"].includes(request.method) &&
       request.path !== "/api/integrations/voxis/session-events"
     ) {
-      if (!headers.origin || headers.csrf !== "1") {
+      if (!headers.origin || !headers.csrf) {
         response
           .status(403)
           .json({
@@ -111,6 +117,30 @@ export function createApp({
 
   app.use(express.json({ limit: "1mb" }));
   app.use(express.static(publicDir));
+
+  app.get("/api/auth/session", (request, response) => {
+    const existing = sessionAuthority.resolve(readCookie(request.headers.cookie, "coe_session"));
+    if (existing) {
+      response.setHeader("Cache-Control", "no-store");
+      response.json({ identity: existing, csrfToken: sessionAuthority.getCsrfToken(existing) });
+      return;
+    }
+    const issued = sessionAuthority.issue();
+    response.setHeader("Set-Cookie", `coe_session=${issued.cookieValue}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`);
+    response.setHeader("Cache-Control", "no-store");
+    response.json({ identity: issued.identity, csrfToken: issued.csrfToken });
+  });
+
+  app.post("/api/auth/logout", (request, response) => {
+    const identity = sessionAuthority.resolve(readCookie(request.headers.cookie, "coe_session"));
+    if (!identity || !sessionAuthority.verifyCsrf(identity, request.get("x-coe-csrf"))) {
+      response.status(401).json({ message: "A valid local session and CSRF token are required." });
+      return;
+    }
+    sessionAuthority.revoke(identity);
+    response.setHeader("Set-Cookie", "coe_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
+    response.status(204).end();
+  });
 
   app.post("/api/integrations/voxis/session-events", async (request, response) => {
     const expectedToken = process.env.COE_VOXIS_SESSION_EVENTS_TOKEN?.trim();
@@ -803,6 +833,11 @@ export function createApp({
   });
 
   app.post("/api/project-graphs/:runId/:projectId/approve", async (request, response) => {
+    const identity = sessionAuthority.resolve(readCookie(request.headers.cookie, "coe_session"));
+    if (!identity || !sessionAuthority.verifyCsrf(identity, request.get("x-coe-csrf"))) {
+      response.status(401).json({ message: "A valid local session and session-bound CSRF token are required." });
+      return;
+    }
     if (!(blackboard instanceof RunStoreBlackboardAdapter)) {
       response.status(503).json({ message: "Blackboard runtime is unavailable." });
       return;
@@ -813,12 +848,11 @@ export function createApp({
       return;
     }
     try {
-      // The local app currently has no account identity. This is an audit label, not authentication.
       const state = await (projectExecutionRuntime?.graphStore ?? new ProjectExecutionGraphStore(blackboard)).approveProposal({
         runId: request.params.runId,
         projectId: request.params.projectId,
         expectedDraftHash,
-        approvedBy: "local-user",
+        approvedBy: `${identity.userId} (session ${identity.sessionId})`,
         approvedAt: new Date().toISOString()
       });
       response.json({ project: state });
@@ -1059,6 +1093,17 @@ function namedLoopError(message: string): Error {
   const error = new Error(message);
   error.name = "ValidationError";
   return error;
+}
+
+function readCookie(header: string | undefined, name: string): string | undefined {
+  if (!header) return undefined;
+  for (const part of header.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator < 0 || part.slice(0, separator).trim() !== name) continue;
+    const value = part.slice(separator + 1).trim();
+    try { return decodeURIComponent(value); } catch { return undefined; }
+  }
+  return undefined;
 }
 
 function errorMessage(error: unknown, fallback: string): string {

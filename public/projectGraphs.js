@@ -68,11 +68,16 @@ export function mountProjectGraphs() {
     if (!window.confirm("Approve this exact persisted project proposal? Approval does not start execution.")) return;
     setBusy(true, "Recording approval...");
     try {
+      const sessionResponse = await fetch("/api/auth/session", { cache: "no-store" });
+      const session = await sessionResponse.json().catch(() => ({}));
+      if (!sessionResponse.ok || typeof session.csrfToken !== "string") {
+        throw new Error(session.message ?? "A local approval session could not be established.");
+      }
       const response = await fetch(
         `/api/project-graphs/${encodeURIComponent(current.runId)}/${encodeURIComponent(current.projectId)}/approve`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json", "X-COE-CSRF": "1" },
+          headers: { "Content-Type": "application/json", "X-COE-CSRF": session.csrfToken },
           body: JSON.stringify({ expectedDraftHash: current.proposalProvenance.draftHash })
         }
       );
