@@ -39,6 +39,10 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16V9M12 16V5M19 16v-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
             Activity
           </button>
+          <button type="button" id="show-projects" class="rail-link" data-nav="projects">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="14" y="14" width="6" height="6" rx="1" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 7h4v10h-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+            Projects
+          </button>
         </nav>
         <p class="rail-label">System</p>
         <button type="button" id="show-settings" class="rail-link" data-nav="settings">
@@ -65,6 +69,7 @@
             <button type="button" class="top-link" data-nav="chamber">Deliberation</button>
             <button type="button" class="top-link" data-nav="workspace">Blackboard</button>
             <button type="button" class="top-link" data-nav="dashboard">Activity</button>
+            <button type="button" class="top-link" data-nav="projects">Projects</button>
           </nav>
           <div class="top-actions">
             <button type="button" id="toggle-providers" class="ghost-button">Providers</button>
@@ -371,6 +376,54 @@
           <section class="open-strip">
             <div class="section-heading"><h3>Board activity</h3><span id="history-count" class="count-pill">0</span></div>
             <div id="workspace-history" class="history-row"></div>
+          </section>
+        </main>
+
+        <main id="projects-view" class="view projects-view" hidden>
+          <header class="panel-head">
+            <div>
+              <p class="kicker">Project execution</p>
+              <h2>Turn Council reasoning into governed work</h2>
+              <p class="status-line">Generate a plan, inspect the dependency graph, and approve the exact proposal. Approval does not execute tasks.</p>
+            </div>
+            <button type="button" id="refresh-project-graph" class="ghost-button">Reload saved proposal</button>
+          </header>
+          <section class="panel project-create-panel">
+            <div class="panel-head">
+              <div><p class="kicker">New project</p><h3>What should CoE work on?</h3></div>
+              <span class="pill">Plan only · Mock mode supported</span>
+            </div>
+            <form id="project-graph-form" class="run-form">
+              <label for="project-objective">Objective
+                <textarea id="project-objective" rows="4" minlength="10" maxlength="4000" required placeholder="Describe the outcome, constraints, and what a useful first result looks like."></textarea>
+              </label>
+              <div class="form-row">
+                <label for="project-planner-seat">Planner seat
+                  <select id="project-planner-seat">
+                    <option value="claude">Contrarian</option>
+                    <option value="gpt">Architect</option>
+                    <option value="grok">Catalyst</option>
+                  </select>
+                </label>
+                <button type="submit" id="project-create">Ask the Council to plan</button>
+              </div>
+            </form>
+            <p id="project-graph-status" class="status-line" role="status">Ready. The plan is persisted in RunStore and requires your approval.</p>
+            <div id="project-clarifications" class="project-clarifications" hidden></div>
+          </section>
+          <section id="project-graph-result" class="panel project-result" hidden aria-live="polite">
+            <div class="panel-head">
+              <div>
+                <p class="kicker">Persisted proposal</p>
+                <h3 id="project-title">Project proposal</h3>
+                <p id="project-proposal-status" class="status-line"></p>
+              </div>
+              <button type="button" id="project-approve" class="primary-button">Approve this exact plan</button>
+            </div>
+            <div id="project-graph-meta" class="project-meta"></div>
+            <div id="project-graph-overview" class="project-overview"></div>
+            <div id="project-phases" class="project-phases stack"></div>
+            <div class="project-safety-note">Approval records consent to this plan only. Graph task execution and Forge activation are not enabled.</div>
           </section>
         </main>
 

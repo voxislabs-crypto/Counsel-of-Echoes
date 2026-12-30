@@ -1,5 +1,6 @@
 import { mountCouncilLoop } from "./councilLoop.js";
 import { mountConversation } from "./conversation.js";
+import { mountProjectGraphs } from "./projectGraphs.js";
 import { providerSaveRequest } from "./providerSettings.js";
 import { FAILED_COPY, initialSeatCard, reduceSeatCard, WAITING_COPY } from "./seatState.js";
 
@@ -27,6 +28,8 @@ const chamberView = document.querySelector("#chamber-view");
 const conversationView = document.querySelector("#conversation-view");
 const workspaceView = document.querySelector("#workspace-view");
 const settingsView = document.querySelector("#settings-view");
+const projectsView = document.querySelector("#projects-view");
+const projectGraphsUi = mountProjectGraphs();
 const showDashboard = document.querySelector("#show-dashboard");
 const showChamber = document.querySelector("#show-chamber");
 const showConversation = document.querySelector("#show-conversation");
@@ -96,10 +99,13 @@ async function initialize() {
     "#overview": "dashboard",
     "#chamber": "chamber",
     "#blackboard": "workspace",
+    "#projects": "projects",
     "#settings": "settings",
     "#council": "conversation"
   };
-  showView(hashView[window.location.hash] ?? "conversation");
+  const initialView = hashView[window.location.hash] ?? "conversation";
+  showView(initialView);
+  if (initialView === "projects") void projectGraphsUi.refresh();
   await refreshDashboard();
   state.dashboardRefreshTimer = setInterval(() => {
     if (!dashboardView?.hidden) void refreshDashboard();
@@ -112,6 +118,7 @@ document.querySelectorAll("[data-nav]").forEach((button) => {
     showView(target);
     if (target === "dashboard") void refreshDashboard();
     if (target === "workspace") void refreshWorkspace();
+    if (target === "projects") void projectGraphsUi.refresh();
     if (target === "settings") {
       void loadSettings();
       showSettingsPage("providers");
@@ -155,10 +162,13 @@ function showView(name) {
   const conversation = name === "conversation";
   const settings = name === "settings";
   const workspace = name === "workspace";
+  const projects = name === "projects";
   dashboardView?.classList.toggle("hidden", !dashboard);
   if (dashboardView) dashboardView.hidden = !dashboard;
   chamberView?.classList.toggle("hidden", !(!dashboard && !conversation && !settings && !workspace));
-  if (chamberView) chamberView.hidden = dashboard || conversation || settings || workspace;
+  if (chamberView) chamberView.hidden = dashboard || conversation || settings || workspace || projects;
+  projectsView?.classList.toggle("hidden", !projects);
+  if (projectsView) projectsView.hidden = !projects;
   workspaceView?.classList.toggle("hidden", !workspace);
   if (workspaceView) workspaceView.hidden = !workspace;
   conversationView?.classList.toggle("hidden", !conversation);
@@ -176,6 +186,7 @@ function showView(name) {
     chamber: ["Deliberation", "A full pass across the three seats"],
     workspace: ["Blackboard", "Shared canvas for the open run"],
     dashboard: ["Activity", "Runs, threads, and findings"],
+    projects: ["Projects", "Council plans, approvals, and governed work"],
     settings: ["Settings", "Providers and seat assignments"]
   };
   const [title, caption] = titles[name] ?? titles.conversation;
@@ -183,7 +194,7 @@ function showView(name) {
   const sub = document.querySelector("#top-sub");
   if (heading) heading.textContent = title;
   if (sub) sub.textContent = caption;
-  const nextHash = { dashboard: "#overview", chamber: "#chamber", workspace: "#blackboard", settings: "#settings", conversation: "#council" }[name] ?? "#council";
+  const nextHash = { dashboard: "#overview", chamber: "#chamber", workspace: "#blackboard", projects: "#projects", settings: "#settings", conversation: "#council" }[name] ?? "#council";
   if (window.location.hash !== nextHash) history.replaceState(null, "", nextHash);
 }
 

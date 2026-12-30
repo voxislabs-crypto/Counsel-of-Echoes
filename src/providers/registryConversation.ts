@@ -2,7 +2,11 @@ import type { RuntimeConfig } from "./index.js";
 import { requestOllamaChat } from "./ollamaChat.js";
 import type { ProviderRegistry } from "./registry.js";
 import type { SeatBinding } from "./seatBindings.js";
-import type { ConversationCompleter, ConversationCompletion } from "./conversationComplete.js";
+import {
+  createMockConversationCompleter,
+  type ConversationCompleter,
+  type ConversationCompletion
+} from "./conversationComplete.js";
 
 const TIMEOUT_MS = 120_000;
 
@@ -14,6 +18,7 @@ export function createRegistryConversationCompleter(
 ): ConversationCompleter {
   const binding = bindings.find((item) => item.seatId === "gpt");
   if (!binding) {
+    if (config.providerMode === "mock") return createMockConversationCompleter();
     throw new Error("Assign a provider and model to Architect before starting a conversation.");
   }
   const provider = registry.get(binding.providerId, config);
