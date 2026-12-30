@@ -1,6 +1,6 @@
 # CoE Project Execution Graph
 
-**Status:** First implementation slice; durable graph and deterministic lifecycle are implemented as an opt-in foundation. No production route, automatic planner, or Forge execution is activated.
+**Status:** The graph model, deterministic lifecycle, Council planning adapter, durable proposal persistence, exact-hash approval, and local HTTP API are implemented. A first-pass browser review interface is being added in the isolated PR worktree. Graph scheduling and Forge execution remain inactive.
 
 ## Purpose
 
@@ -46,12 +46,12 @@ Each transition has a stable action ID, expected graph version, next graph versi
 
 This increment does not:
 
-- Generate a graph automatically from natural language. That belongs to the Judge/Council planning adapter.
+- Start or schedule graph tasks. The Council planning adapter can propose and persist a graph, but approval does not start work.
 - Bind tasks to one of the three deliberative seats as exclusive job roles. Capability requirements and temporary dispositions remain dynamic; all seats may reason about the whole objective.
 - Schedule or invoke Forge, mutate a repository, run shell commands, apply patches, run tests, promote, or deploy.
 - Treat an approved graph as a grant of execution authority.
 - Change the existing CouncilLoop, conversational Blackboard, profile, research-adapter, or Forge runtime paths.
-- Add a project UI or HTTP route.
+- Grant execution authority through the project UI or approval route. The current UI and API only create, inspect, and approve plans.
 
 In particular, graph approval means that the user approved the plan structure. It does not authorize each side effect. Repository read, candidate patch creation, workspace mutation, test execution, and promotion/deployment remain separately governed.
 
@@ -63,11 +63,11 @@ Deterministic code owns dependency validation, topological order, ready-task cal
 
 ## Next implementation slices
 
-1. Add a Judge/Council planner that turns an objective and shared context into a proposed graph, records assumptions and unknowns, and asks the user for missing high-impact requirements.
-2. Add a Blackboard-facing project projection and UI so the user can inspect phases, dependencies, active work, evidence, dissent, and blocked tasks.
-3. Connect graph tasks to the existing seat-work queue through explicit parent task/phase references and durable worker lease recovery.
-4. Add executor adapters in increasing authority order: read-only inspection, candidate artifact generation, isolated workspace execution, independent verification. Each adapter receives only its explicit grants.
-5. Close phase and project gates against evidence bound to immutable artifact/commit hashes; invalidate downstream evidence when an upstream artifact changes.
+1. Finish and verify the first-pass Project Graph review interface: Council planning, clarification display, phase/task/dependency/resource/acceptance review, provenance display, exact-hash approval, and loading a known proposal by RunStore IDs. Keep execution controls absent.
+2. Add a durable proposal index/list endpoint so the UI can discover prior proposals without requiring the user to retain runId/projectId pairs.
+3. Connect approved graph tasks to the existing seat-work queue through explicit parent project/phase/task correlation, durable leases, deterministic readiness, cancellation, retry, and recovery. Keep this in shadow or dry-run mode until replay tests pass.
+4. Add independent verification and artifact-bound acceptance evidence. A worker's self-reported success must not satisfy a required gate; upstream artifact changes must invalidate downstream evidence.
+5. Add executor adapters in increasing authority order: read-only inspection, candidate artifact generation, isolated workspace execution, and separately authorized side effects. Forge activation remains a later gate.
 6. Validate restart/replay, duplicate delivery, concurrency races, stale leases, resource contention, cancellation, failure recovery, and live-model plan quality.
 
 The current CouncilLoop-to-Blackboard convergence work remains the shared-state foundation. This graph is not a replacement for that work or a second event store.
@@ -107,7 +107,7 @@ The adapter requires a completed workspace-backed chamber lifecycle, exactly the
 
 Planner output is parsed as one bounded JSON object and validated against the draft schema. Markdown commentary, malformed JSON, unknown fields, invalid references, unsupported capabilities/targets, or policy violations fail closed. The resulting draft is compiled deterministically and the result is either a graph proposal or a set of blocking clarifications.
 
-This adapter deliberately does not append graph events. It does not persist or approve the proposal, schedule tasks, invoke Forge, or mutate artifacts. It returns the source planning run ID, planning event count, planner identity, and a canonical draft hash so the caller can present the proposal for explicit user review. Durable proposal persistence, approval UI/route, and subsequent graph-store activation are the next integration slice.
+This adapter deliberately does not append graph events. It does not persist or approve the proposal, schedule tasks, invoke Forge, or mutate artifacts. It returns the source planning run ID, planning event count, planner identity, and a canonical draft hash. The HTTP orchestration route persists the validated proposal with provenance; separate read and exact-hash approval routes expose the event-replayed state. The browser review interface presents that persisted proposal without granting task execution authority.
 
 The structured planner also receives a bounded projection of the public shared Blackboard: attributed contributions, findings, peer challenges, evidence, dissent, resolution trace, and confidence. Private seat notes and Judge-private notes are intentionally excluded. The planning adapter fails closed if the source run is incomplete or if the planner provider/model/endpoint does not match the selected seat's recorded run snapshot.
 
@@ -119,7 +119,7 @@ The graph projection replays the proposal event and exposes the provenance along
 
 Approval is a separate typed transition. `approveProposal` requires the caller to present the expected draft hash, checks it against the currently persisted proposal, and records that hash in the approval transition. The reducer refuses an approval transition whose hash does not match the proposal provenance. Starting the project remains impossible until that approval event is recorded.
 
-This is a persistence and domain-service layer only. Authentication/authorization of the approving human, the HTTP route, the review UI, and any task executor are not yet wired. Passing an actor string to the store is audit attribution, not an authentication mechanism.
+The local HTTP routes now create, inspect, and approve proposals. The browser review interface is being added separately. The local application still has no authenticated account identity; passing an actor string to the store is audit attribution, not an authentication mechanism. Any task executor remains outside this slice.
 
 ## Local HTTP integration
 
@@ -133,4 +133,4 @@ All state-changing endpoints inherit the server's existing trusted-local-Origin 
 
 The approval route currently records `approvedBy: "local-user"` because this local application does not yet have an authenticated account identity. That value is audit attribution only; it is not proof of a person or a security principal. The route is protected against cross-origin requests by the existing local Origin/CSRF middleware, but production-grade user authentication and actor binding remain a separate security slice.
 
-There is intentionally no API route to start tasks or execute the project graph yet. Approval only transitions the graph to `approved`; the next integration stage is a review UI and an independently authorized scheduler/executor bridge.
+There is intentionally no API route to start tasks or execute the project graph yet. Approval only transitions the graph to `approved`. The review UI is being delivered ahead of scheduler integration; the next backend stage is an independently authorized, replayable scheduler bridge.

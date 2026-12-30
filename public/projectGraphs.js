@@ -1,0 +1,277 @@
+const seatNames = { gpt: "Architect", claude: "Contrarian", grok: "Catalyst" };
+
+export function mountProjectGraphs() {
+  const view = document.querySelector("#project-graphs-view");
+  const form = document.querySelector("#project-graph-form");
+  const objective = document.querySelector("#project-graph-objective");
+  const plannerSeat = document.querySelector("#project-graph-planner");
+  const status = document.querySelector("#project-graph-status");
+  const result = document.querySelector("#project-graph-result");
+  const approveButton = document.querySelector("#project-graph-approve");
+  const loadForm = document.querySelector("#project-graph-load-form");
+  const runIdField = document.querySelector("#project-graph-run-id");
+  const projectIdField = document.querySelector("#project-graph-project-id");
+  let current = null;
+  let busy = false;
+
+  if (!view || !form || !objective || !plannerSeat || !status || !result || !approveButton) return { refresh: () => {} };
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const text = objective.value.trim();
+    if (text.length < 10 || text.length > 4000) {
+      setStatus("Objective must be between 10 and 4000 characters.", true);
+      return;
+    }
+    setBusy(true, "Asking Council to plan...");
+    try {
+      const response = await fetch("/api/orchestration/project-graphs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-COE-CSRF": "1" },
+        body: JSON.stringify({ objective: text, plannerSeatId: plannerSeat.value })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message ?? "Project planning failed.");
+      if (body.status === "needs_clarification") {
+        current = null;
+        renderClarifications(body);
+        setStatus("Council needs clarification before a project graph can be proposed.", true);
+        return;
+      }
+      current = body.project;
+      remember(current);
+      renderProject(current);
+      setStatus("Proposal persisted in RunStore. Review it before approving.", false);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Project planning failed.", true);
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  loadForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const runId = runIdField?.value.trim();
+    const projectId = projectIdField?.value.trim();
+    if (!runId || !projectId) {
+      setStatus("Enter both the source run ID and project ID.", true);
+      return;
+    }
+    await loadProject(runId, projectId);
+  });
+
+  approveButton.addEventListener("click", async () => {
+    if (busy || !current || current.status !== "proposed" || !current.proposalProvenance?.draftHash) return;
+    if (!window.confirm("Approve this exact persisted project proposal? Approval does not start execution.")) return;
+    setBusy(true, "Recording approval...");
+    try {
+      const response = await fetch(
+        `/api/project-graphs/${encodeURIComponent(current.runId)}/${encodeURIComponent(current.projectId)}/approve`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-COE-CSRF": "1" },
+          body: JSON.stringify({ expectedDraftHash: current.proposalProvenance.draftHash })
+        }
+      );
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message ?? "Approval failed.");
+      current = body.project;
+      remember(current);
+      renderProject(current);
+      setStatus("Exact-hash approval recorded. No tasks have been started.", false);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Approval failed.", true);
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  async function loadProject(runId, projectId) {
+    setBusy(true, "Loading persisted proposal...");
+    try {
+      const response = await fetch(`/api/project-graphs/${encodeURIComponent(runId)}/${encodeURIComponent(projectId)}`);
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message ?? "Project graph could not be loaded.");
+      current = body.project;
+      remember(current);
+      renderProject(current);
+      setStatus("Loaded the replayed project graph from RunStore.", false);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Project graph could not be loaded.", true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function remember(project) {
+    if (!project) return;
+    if (runIdField) runIdField.value = project.runId;
+    if (projectIdField) projectIdField.value = project.projectId;
+    try {
+      localStorage.setItem("coe:last-project-graph", JSON.stringify({ runId: project.runId, projectId: project.projectId }));
+    } catch {
+      // Persistence in RunStore remains authoritative; local browser storage is only a convenience.
+    }
+  }
+
+  function renderClarifications(data) {
+    result.replaceChildren();
+    const card = make("section", "project-clarifications");
+    card.append(make("h3", "", "Blocking clarifications"));
+    appendList(card, data.blockingClarifications ?? []);
+    if (data.openQuestions?.length) {
+      card.append(make("h3", "", "Other open questions"));
+      appendList(card, data.openQuestions);
+    }
+    result.append(card);
+    approveButton.disabled = true;
+  }
+
+  function renderProject(project) {
+    result.replaceChildren();
+    const graph = project.graph;
+    const provenance = project.proposalProvenance;
+    const summary = make("section", "project-summary");
+    const heading = make("div", "project-summary-head");
+    heading.append(make("div", "", [
+      make("p", "kicker", "Project proposal"),
+      make("h2", "", graph.objective)
+    ]));
+    const statePill = make("span", `project-state ${project.status}`, project.status);
+    heading.append(statePill);
+    summary.append(heading);
+    const facts = make("div", "project-facts");
+    facts.append(
+      fact("Project", project.projectId),
+      fact("Source run", project.runId),
+      fact("Planner", provenance ? `${seatNames[provenance.planner.seatId] ?? provenance.planner.seatId} · ${provenance.planner.providerId}/${provenance.planner.modelId}` : "Unavailable"),
+      fact("Version", String(project.version)),
+      fact("Tasks", String(graph.tasks.length)),
+      fact("Phases", String(graph.phases.length))
+    );
+    summary.append(facts);
+    result.append(summary);
+
+    for (const phase of graph.phases) {
+      const phaseState = project.phases.find((item) => item.phaseId === phase.phaseId);
+      const card = make("section", "project-phase");
+      const phaseHead = make("div", "project-phase-head");
+      phaseHead.append(make("div", "", [
+        make("p", "kicker", "Phase"),
+        make("h3", "", phase.title),
+        make("p", "project-description", phase.description)
+      ]));
+      phaseHead.append(make("span", "project-state", phaseState?.status ?? "pending"));
+      card.append(phaseHead);
+      card.append(make("small", "project-task-meta", `${phase.required ? "Required phase" : "Optional phase"} · ${phase.dependsOnPhaseIds.length ? `Depends on: ${phase.dependsOnPhaseIds.join(", ")}` : "No phase dependencies"}`));
+      const tasks = make("div", "project-tasks");
+      for (const task of graph.tasks.filter((item) => item.phaseId === phase.phaseId)) {
+        const taskState = project.tasks.find((item) => item.taskId === task.taskId);
+        const row = make("article", "project-task");
+        const rowHead = make("div", "project-task-head");
+        rowHead.append(make("strong", "", task.title), make("span", "project-state", taskState?.status ?? "pending"));
+        row.append(rowHead, make("p", "", task.description));
+        const meta = [
+          `Target: ${task.executionTarget}`,
+          `Priority: ${task.priority}`,
+          task.required ? "Required" : "Optional",
+          task.dependsOnTaskIds.length ? `Depends on: ${task.dependsOnTaskIds.join(", ")}` : "No dependencies",
+          task.requiredCapabilities.length ? `Capabilities: ${task.requiredCapabilities.join(", ")}` : "No declared capabilities"
+        ];
+        row.append(make("small", "project-task-meta", meta.join(" · ")));
+        if (task.acceptanceCriterionIds.length) {
+          const criteria = graph.acceptanceCriteria.filter((item) => task.acceptanceCriterionIds.includes(item.criterionId));
+          const list = make("ul", "project-criteria");
+          for (const criterion of criteria) list.append(make("li", "", criterion.description));
+          row.append(make("small", "project-task-meta", "Acceptance criteria"), list);
+        }
+        if (task.outputContracts.length) {
+          const outputs = task.outputContracts.map((item) => `${item.contractId}: ${item.description} (${item.required ? "required" : "optional"})`);
+          row.append(make("small", "project-task-meta", "Expected outputs"), make("p", "project-task-meta", outputs.join(" · ")));
+        }
+        if (task.resources.length) {
+          const resources = task.resources.map((item) => `${item.resourceId} × ${item.units} (${item.mode})`);
+          row.append(make("small", "project-task-meta", "Resource requirements"), make("p", "project-task-meta", resources.join(" · ")));
+        }
+        tasks.append(row);
+      }
+      card.append(tasks);
+      if (phase.acceptanceCriterionIds.length) {
+        const criteria = graph.acceptanceCriteria.filter((item) => phase.acceptanceCriterionIds.includes(item.criterionId));
+        card.append(make("h4", "", "Phase acceptance"));
+        appendList(card, criteria.map((item) => item.description));
+      }
+      result.append(card);
+    }
+
+    const details = make("section", "project-details");
+    details.append(make("h3", "", "Constraints and assumptions"));
+    details.append(make("h4", "", "Constraints"));
+    appendList(details, graph.constraints);
+    details.append(make("h4", "", "Assumptions"));
+    appendList(details, graph.assumptions);
+    details.append(make("h4", "", "Open questions"));
+    appendList(details, graph.openQuestions);
+    details.append(make("h4", "", "Resources"));
+    appendList(details, graph.resources.map((item) => `${item.resourceId} · capacity ${item.capacity} · ${item.description}`));
+    details.append(make("h3", "", "Provenance"));
+    details.append(make("p", "project-hash", `Draft SHA-256: ${provenance?.draftHash ?? "unavailable"}`));
+    if (provenance) {
+      details.append(make("p", "project-task-meta", `Source head: ${provenance.sourceHeadSeq} · Source events: ${provenance.sourceEventCount} · Proposed: ${provenance.proposedAt}`));
+    }
+    result.append(details);
+    approveButton.disabled = project.status !== "proposed" || !provenance?.draftHash;
+    approveButton.textContent = project.status === "approved" ? "Approved" : "Approve exact proposal";
+  }
+
+  function fact(label, value) {
+    const item = make("div", "project-fact");
+    item.append(make("small", "", label), make("strong", "", value));
+    return item;
+  }
+
+  function appendList(parent, values) {
+    const list = make("ul", "project-list");
+    const items = Array.isArray(values) ? values : [];
+    if (!items.length) list.append(make("li", "", "None recorded."));
+    else for (const value of items) list.append(make("li", "", typeof value === "string" ? value : JSON.stringify(value)));
+    parent.append(list);
+  }
+
+  function make(tag, className, content) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (Array.isArray(content)) node.append(...content);
+    else if (content !== undefined) node.textContent = String(content);
+    return node;
+  }
+
+  function setStatus(message, isError) {
+    status.textContent = message;
+    status.dataset.state = isError ? "error" : "ok";
+  }
+
+  function setBusy(value, message) {
+    busy = value;
+    form.querySelector("button[type=submit]").disabled = value;
+    if (loadForm) loadForm.querySelector("button[type=submit]").disabled = value;
+    approveButton.disabled = value || !current || current.status !== "proposed";
+    if (message) setStatus(message, false);
+  }
+
+  let remembered;
+  try {
+    remembered = JSON.parse(localStorage.getItem("coe:last-project-graph") ?? "null");
+  } catch {
+    remembered = null;
+  }
+  if (remembered?.runId && remembered?.projectId) {
+    runIdField.value = remembered.runId;
+    projectIdField.value = remembered.projectId;
+  }
+  setStatus("Generate a Council proposal or load an existing project by its RunStore identifiers.", false);
+  return { refresh: () => {
+    if (remembered?.runId && remembered?.projectId) void loadProject(remembered.runId, remembered.projectId);
+  } };
+}
