@@ -120,3 +120,17 @@ The graph projection replays the proposal event and exposes the provenance along
 Approval is a separate typed transition. `approveProposal` requires the caller to present the expected draft hash, checks it against the currently persisted proposal, and records that hash in the approval transition. The reducer refuses an approval transition whose hash does not match the proposal provenance. Starting the project remains impossible until that approval event is recorded.
 
 This is a persistence and domain-service layer only. Authentication/authorization of the approving human, the HTTP route, the review UI, and any task executor are not yet wired. Passing an actor string to the store is audit attribution, not an authentication mechanism.
+
+## Local HTTP integration
+
+The local server now exposes:
+
+- `POST /api/orchestration/project-graphs`: runs the existing configured three-seat Council planning session, asks the selected permanent seat to render a strict graph draft, compiles it under server-owned ceilings, and persists the proposal. It accepts `objective` and optional `plannerSeatId`/`projectId`; it does not accept a capability policy or execution permissions from the client.
+- `GET /api/project-graphs/:runId/:projectId`: reads the event-replayed graph and proposal provenance.
+- `POST /api/project-graphs/:runId/:projectId/approve`: approves only when the submitted `expectedDraftHash` matches the currently persisted proposal.
+
+All state-changing endpoints inherit the server's existing trusted-local-Origin and CSRF checks. The planning route currently uses an explicit no-external-research adapter, so it does not inject example URLs or imply sources were checked. Its compile policy excludes Forge routing, repository mutation, shell execution, browser/API access, and deployment capabilities.
+
+The approval route currently records `approvedBy: "local-user"` because this local application does not yet have an authenticated account identity. That value is audit attribution only; it is not proof of a person or a security principal. The route is protected against cross-origin requests by the existing local Origin/CSRF middleware, but production-grade user authentication and actor binding remain a separate security slice.
+
+There is intentionally no API route to start tasks or execute the project graph yet. Approval only transitions the graph to `approved`; the next integration stage is a review UI and an independently authorized scheduler/executor bridge.

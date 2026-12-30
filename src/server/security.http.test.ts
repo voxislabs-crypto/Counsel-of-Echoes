@@ -10,6 +10,8 @@ import { WebSocket } from "ws";
 import { ConversationService } from "../conversation/service.js";
 import { ConversationStore } from "../conversation/store.js";
 import { CouncilService } from "../core/council.js";
+import { MockProvider } from "../providers/mockProvider.js";
+import type { CouncilProvider } from "../providers/types.js";
 import { EvalService } from "../evals/service.js";
 import { EvalStore } from "../evals/store.js";
 import { createMockConversationCompleter } from "../providers/conversationComplete.js";
@@ -24,6 +26,49 @@ import { attachCouncilWebSocket } from "./websocket.js";
 const savedCredential = "sk-saved-credential-test-only";
 const encryptionSecret = "test-encryption-key-material-32-bytes-minimum";
 
+class StructuredGraphPlanner extends MockProvider {
+  constructor() { super("claude"); }
+
+  override async respond(_prompt: string, signal?: AbortSignal): Promise<string> {
+    if (signal?.aborted) throw signal.reason ?? new Error("aborted");
+    return JSON.stringify({
+      objective: "Deliver a bounded and verified project artifact.",
+      phases: [{
+        key: "delivery",
+        title: "Deliver the artifact",
+        description: "Produce the approved candidate artifact.",
+        dependsOnPhaseKeys: [],
+        acceptanceCriteria: [],
+        required: true
+      }],
+      tasks: [{
+        key: "produce",
+        phaseKey: "delivery",
+        title: "Produce candidate",
+        description: "Produce the declared output and verify its integrity.",
+        dependsOnTaskKeys: [],
+        requiredCapabilities: ["reasoning", "structured_output"],
+        resources: [],
+        inputArtifactRefs: [],
+        outputContracts: [{ key: "deliverable", description: "Candidate artifact", required: true }],
+        acceptanceCriteria: [{
+          key: "integrity",
+          description: "Candidate output matches its declared contract.",
+          verificationMethod: "artifact_integrity",
+          required: true
+        }],
+        recommendedTarget: "council",
+        priority: 80,
+        required: true
+      }],
+      resources: [],
+      constraints: ["Do not deploy."],
+      assumptions: ["The deliverable can be produced in a bounded workspace."],
+      openQuestions: ["Which staging environment will be used later?"],
+      blockingClarifications: []
+    });
+  }
+}
 test("Voxis session lifecycle ingress requires a bearer token and appends idempotently", async (context) => {
   const harness = await createHarness(context);
   const previous = process.env.COE_VOXIS_SESSION_EVENTS_TOKEN;
@@ -154,6 +199,82 @@ test("planning route runs the mock blackboard session and refuses a live mode", 
   assert.match(gpt.body.message as string, /authenticated seat identity/);
 });
 
+test("project graph HTTP flow persists a proposal and requires CSRF plus exact-hash approval", async (context) => {
+  const providers = [
+    new MockProvider("gpt"),
+    new StructuredGraphPlanner(),
+    new MockProvider("grok")
+  ];
+  const harness = await createHarness(context, {}, () => providers);
+
+  const noCsrf = await request(harness, "/api/orchestration/project-graphs", {
+    method: "POST",
+    body: { objective: "Plan and verify a small deliverable.", plannerSeatId: "claude" },
+    csrf: false
+  });
+  assert.equal(noCsrf.status, 403);
+  assert.equal(harness.store.listRuns().length, 0);
+
+  const generated = await request(harness, "/api/orchestration/project-graphs", {
+    method: "POST",
+    body: {
+      objective: "Plan and verify a small deliverable with three-seat review.",
+      plannerSeatId: "claude",
+      policy: {
+        allowedCapabilities: ["code_execution"],
+        allowedTargets: ["forge"]
+      }
+    }
+  });
+  assert.equal(generated.status, 201, generated.raw);
+  assert.equal(generated.body.status, "proposed");
+  const project = generated.body.project as {
+    runId: string;
+    projectId: string;
+    status: string;
+    approvedBy: string | null;
+    proposalProvenance: { draftHash: string; planner: { seatId: string } } | null;
+    graph: { tasks: Array<{ requiredCapabilities: string[]; executionTarget: string }> };
+  };
+  assert.equal(project.status, "proposed");
+  assert.equal(project.approvedBy, null);
+  assert.equal(project.proposalProvenance?.planner.seatId, "claude");
+  assert.match(project.proposalProvenance?.draftHash ?? "", /^[a-f0-9]{64}$/);
+  assert.equal(project.graph.tasks[0]?.executionTarget, "council");
+  assert.equal(project.graph.tasks[0]?.requiredCapabilities.includes("code_execution"), false);
+
+  const loaded = await request(harness, "/api/project-graphs/" + project.runId + "/" + project.projectId);
+  assert.equal(loaded.status, 200);
+  assert.deepEqual(loaded.body.project, project);
+
+  const wrongHash = await request(harness, "/api/project-graphs/" + project.runId + "/" + project.projectId + "/approve", {
+    method: "POST",
+    body: { expectedDraftHash: "b".repeat(64) }
+  });
+  assert.equal(wrongHash.status, 409);
+  assert.equal((wrongHash.body.message as string).includes("does not match"), true);
+
+  const approved = await request(harness, "/api/project-graphs/" + project.runId + "/" + project.projectId + "/approve", {
+    method: "POST",
+    body: { expectedDraftHash: project.proposalProvenance!.draftHash }
+  });
+  assert.equal(approved.status, 200);
+  const approvedProject = approved.body.project as typeof project;
+  assert.equal(approvedProject.status, "approved");
+  assert.equal(approvedProject.approvedBy, "local-user");
+  assert.equal(approvedProject.proposalProvenance?.draftHash, project.proposalProvenance?.draftHash);
+
+  const afterApproval = await request(harness, "/api/project-graphs/" + project.runId + "/" + project.projectId);
+  assert.equal(afterApproval.status, 200);
+  assert.equal((afterApproval.body.project as typeof project).status, "approved");
+  assert.equal(harness.store.getRun(project.runId)?.events.some((event) => event.type === "collaboration.project.execution.transition.recorded"), true);
+});
+
+test("project graph HTTP routes do not expose a project lookup across unknown runs", async (context) => {
+  const harness = await createHarness(context);
+  const missing = await request(harness, "/api/project-graphs/run_missing_123/project_missing_123");
+  assert.equal(missing.status, 404);
+});
 test("provider test rejects caller endpoints before any request can receive saved credentials", async (context) => {
   const harness = await createHarness(context);
   const attackerRequests: string[] = [];
@@ -665,6 +786,7 @@ function runtimeConfig() {
 async function createHarness(
   context: TestContext,
   configOverrides: Partial<ReturnType<typeof readRuntimeConfig>> = {},
+  providerSource?: () => CouncilProvider[],
 ) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "coe-security-http-"));
   const providerRequests: Array<{
@@ -697,7 +819,7 @@ async function createHarness(
     includeVoxis: false,
     voxisContext: false,
   };
-  const council = new CouncilService(store, config);
+  const council = new CouncilService(store, config, undefined, undefined, undefined, providerSource);
   const conversationStore = new ConversationStore(
     path.join(directory, "conversations"),
   );

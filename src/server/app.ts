@@ -1,5 +1,5 @@
 import express from "express";
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { RunStore, type SessionLifecycleEventInput } from "../store/runStore.js";
 import { CouncilService } from "../core/council.js";
@@ -22,6 +22,8 @@ import { ImprovementRegistry, ImprovementRegistryError, improvementLifecycleSche
 import type { CollaborationBlackboard, ConversationalBlackboard } from "../intelligence/collaborationFabricContracts.js";
 import { RunStoreBlackboardAdapter } from "../intelligence/collaborationBlackboard.js";
 import { fixturePlanningTool, runPlanningSession } from "../intelligence/planningOrchestrator.js";
+import { ProjectExecutionGraphStore } from "../intelligence/projectExecutionGraph.js";
+import { persistProjectExecutionGraphProposal, runProjectExecutionGraphPlanningSession } from "../intelligence/projectExecutionGraphPlanner.js";
 import {
   ConversationNotFound,
   ConversationPersistError,
@@ -586,6 +588,139 @@ export function createApp({
     }
   });
 
+  app.post("/api/orchestration/project-graphs", async (request, response) => {
+    if (!(blackboard instanceof RunStoreBlackboardAdapter)) {
+      response.status(503).json({ message: "Blackboard runtime is unavailable." });
+      return;
+    }
+    const objective = typeof request.body?.objective === "string" ? request.body.objective.trim() : "";
+    if (objective.length < 10 || objective.length > 4000) {
+      response.status(400).json({ message: "Objective must be between 10 and 4000 characters." });
+      return;
+    }
+    const plannerSeatId = request.body?.plannerSeatId ?? "claude";
+    if (!councilSeatIds.includes(plannerSeatId as (typeof councilSeatIds)[number])) {
+      response.status(400).json({ message: "plannerSeatId must be gpt, claude, or grok." });
+      return;
+    }
+    const requestedProjectId = request.body?.projectId;
+    if (requestedProjectId !== undefined &&
+        (typeof requestedProjectId !== "string" || !/^[a-zA-Z][a-zA-Z0-9_-]{7,159}$/.test(requestedProjectId))) {
+      response.status(400).json({ message: "projectId must be 8 to 160 characters and begin with a letter." });
+      return;
+    }
+
+    try {
+      const providers = council.createCollaborationProviders();
+      const planner = providers.find((provider) => provider.agentId === plannerSeatId);
+      if (!planner) throw new Error("The selected planner seat has no configured provider.");
+      const projectId = requestedProjectId ?? "project_" + randomUUID();
+      const result = await runProjectExecutionGraphPlanningSession({
+        store,
+        board: blackboard,
+        providers,
+        planner,
+        objective,
+        projectId,
+        createdAt: new Date().toISOString(),
+        // This is a server-owned ceiling, never accepted from the request body.
+        // No Forge, workspace mutation, shell execution, browser, or deployment capabilities are granted.
+        policy: {
+          allowedCapabilities: ["reasoning", "structured_output", "independent_verification", "human_approval"],
+          allowedTargets: ["council", "human"],
+          maxParallelTasks: 3,
+          maxPhases: 20,
+          maxTasks: 100,
+          maxResourceCapacity: 10,
+          taskBudgets: {
+            maxAttempts: 2,
+            timeoutMs: 600000,
+            maxOutputChars: 16000,
+            maxProviderCalls: 8
+          }
+        },
+        // No fabricated fixture citations: this route currently has no external research adapter.
+        tool: {
+          name: "no-external-research-adapter",
+          async search() { return []; }
+        }
+      });
+      if (result.proposal.status === "needs_clarification") {
+        response.status(200).json({
+          status: result.proposal.status,
+          planningRunId: result.planning.runId,
+          planner: result.proposal.planner,
+          blockingClarifications: result.proposal.blockingClarifications,
+          openQuestions: result.proposal.openQuestions,
+          draftHash: result.proposal.draftHash
+        });
+        return;
+      }
+      const state = await persistProjectExecutionGraphProposal({
+        store,
+        board: blackboard,
+        proposal: result.proposal,
+        proposedAt: new Date().toISOString()
+      });
+      response.status(201).json({
+        status: "proposed",
+        planningRunId: result.planning.runId,
+        project: state
+      });
+    } catch (error) {
+      response.status(400).json({
+        message: errorMessage(error, "Project graph planning failed.")
+      });
+    }
+  });
+
+  app.get("/api/project-graphs/:runId/:projectId", async (request, response) => {
+    if (!(blackboard instanceof RunStoreBlackboardAdapter)) {
+      response.status(503).json({ message: "Blackboard runtime is unavailable." });
+      return;
+    }
+    try {
+      const state = await new ProjectExecutionGraphStore(blackboard).read(
+        request.params.runId,
+        request.params.projectId
+      );
+      if (!state) {
+        response.status(404).json({ message: "Project graph not found." });
+        return;
+      }
+      response.json({ project: state });
+    } catch (error) {
+      const message = errorMessage(error, "Project graph could not be read.");
+      response.status(message.startsWith("Unknown run:") || message.startsWith("Unknown project graph:") ? 404 : 409).json({ message });
+    }
+  });
+
+  app.post("/api/project-graphs/:runId/:projectId/approve", async (request, response) => {
+    if (!(blackboard instanceof RunStoreBlackboardAdapter)) {
+      response.status(503).json({ message: "Blackboard runtime is unavailable." });
+      return;
+    }
+    const expectedDraftHash = request.body?.expectedDraftHash;
+    if (typeof expectedDraftHash !== "string" || !/^[a-f0-9]{64}$/i.test(expectedDraftHash)) {
+      response.status(400).json({ message: "A 64-character SHA-256 expectedDraftHash is required." });
+      return;
+    }
+    try {
+      // The local app currently has no account identity. This is an audit label, not authentication.
+      const state = await new ProjectExecutionGraphStore(blackboard).approveProposal({
+        runId: request.params.runId,
+        projectId: request.params.projectId,
+        expectedDraftHash,
+        approvedBy: "local-user",
+        approvedAt: new Date().toISOString()
+      });
+      response.json({ project: state });
+    } catch (error) {
+      const message = errorMessage(error, "Project proposal could not be approved.");
+      const status = message.startsWith("Unknown run:") || message.startsWith("Unknown project graph:") ? 404 : 409;
+      response.status(status).json({ message });
+    }
+  });
   app.post("/api/runs", async (request, response) => {
     try {
       const run = await council.startRun(request.body);
