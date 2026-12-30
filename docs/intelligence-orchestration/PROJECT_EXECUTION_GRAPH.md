@@ -75,3 +75,23 @@ The current CouncilLoop-to-Blackboard convergence work remains the shared-state 
 ## Budget enforcement boundary
 
 The graph store enforces the retry-attempt budget and caps each worker lease at the task's declared timeout. The graph also carries output-character and provider-call limits as part of the immutable task contract, but those two limits are not yet consumed by an executor because this slice deliberately has no executor adapter. The future adapter must enforce them at the provider/process boundary and return usage evidence; a task must not be marked closed solely because a worker reports that it stayed within budget.
+
+## Draft compilation boundary
+
+`src/intelligence/projectExecutionGraphDraft.ts` is the deterministic compiler boundary for model-produced plans. It accepts logical phase/task keys rather than model-generated durable IDs, resolves the references, derives stable identifiers from the project identity, and validates the result against the canonical execution-graph schema. It also accepts caller-owned ceilings for capabilities, execution targets, task budgets, concurrency, phase/task counts, and resource capacity. The model cannot widen those ceilings. A draft with blocking clarifications returns `needs_clarification` and no executable graph. Open questions that are not blocking remain attached to the planning result for user review.
+
+The compiler has been exercised with both a single-task popsicle plan and a multi-phase Ferrari-class plan. This demonstrates the same schema path at different complexity levels; it is a contract test, not a claim of vehicle engineering validity. The resulting graph still starts in `proposed` state and requires explicit approval. `executionTarget: "forge"` remains descriptive routing metadata, not a grant of Forge execution authority.
+## Planning draft compilation
+
+`src/intelligence/projectExecutionGraphDraft.ts` defines the untrusted model-facing draft format and its deterministic compiler.
+
+The model-facing draft uses logical keys for phases, tasks, resources, outputs, and acceptance criteria. The compiler validates those references and dependency DAGs, applies host-supplied policy ceilings, assigns stable project-scoped identifiers, attaches host-owned task budgets, and emits the versioned `ProjectExecutionGraph` contract.
+
+A draft may contain both:
+
+- **Open questions:** unresolved but non-blocking uncertainties retained on the graph for visibility and later decisions.
+- **Blocking clarifications:** missing inputs that prevent safe compilation. The compiler returns `needs_clarification` without creating a graph.
+
+The compile policy supplies the permitted capability vocabulary, routing-target ceiling, task/phase/resource limits, concurrency ceiling, and task budgets. These are ceilings for validating a proposal, not grants of runtime authority. In particular, allowing the `forge` routing label does not authorize Forge invocation or any repository/workspace side effect. Those still require the existing independently approved engineering scope and Forge authorization path.
+
+The compiler is deterministic and provider-independent. It does not call an LLM, persist a graph, approve a plan, schedule a task, or invoke an executor. A later Council/Judge adapter can produce candidate drafts, but it must pass them through this compiler and then obtain explicit user approval before the event-backed graph store accepts the plan.

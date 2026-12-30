@@ -123,6 +123,7 @@ export const projectExecutionGraphSchema = z.object({
   maxParallelTasks: z.number().int().min(1).max(40),
   constraints: z.array(shortText(1000)).max(80),
   assumptions: z.array(shortText(1000)).max(80),
+  openQuestions: z.array(shortText(1000)).max(40).default([]),
   createdAt: z.string().datetime()
 }).strict().superRefine((graph, context) => {
   const phases = new Map(graph.phases.map((phase) => [phase.phaseId, phase]));
@@ -156,6 +157,9 @@ export const projectExecutionGraphSchema = z.object({
         context.addIssue({ code: z.ZodIssueCode.custom, path: ["phases", phaseIndex, "taskIds"], message: `Unknown task reference: ${taskId}.` });
         continue;
       }
+      if (!phase.required && task.required) {
+        context.addIssue({ code: z.ZodIssueCode.custom, path: ["phases", phaseIndex, "taskIds"], message: "Tasks inside an optional phase cannot be required." });
+      }
       if (task.phaseId !== phase.phaseId) {
         context.addIssue({ code: z.ZodIssueCode.custom, path: ["phases", phaseIndex, "taskIds"], message: `Task ${taskId} belongs to phase ${task.phaseId}, not ${phase.phaseId}.` });
       }
@@ -183,6 +187,8 @@ export const projectExecutionGraphSchema = z.object({
       const parent = tasks.get(dependency);
       if (!parent) {
         context.addIssue({ code: z.ZodIssueCode.custom, path: ["tasks", taskIndex, "dependsOnTaskIds"], message: `Unknown task dependency: ${dependency}.` });
+      } else if (task.required && !parent.required) {
+        context.addIssue({ code: z.ZodIssueCode.custom, path: ["tasks", taskIndex, "dependsOnTaskIds"], message: "A required task cannot depend on an optional task." });
       } else if (parent.phaseId !== task.phaseId) {
         if (!phases.get(task.phaseId)?.dependsOnPhaseIds.includes(parent.phaseId)) {
           context.addIssue({ code: z.ZodIssueCode.custom, path: ["tasks", taskIndex, "dependsOnTaskIds"], message: "A cross-phase task dependency must also be declared as a phase dependency." });
