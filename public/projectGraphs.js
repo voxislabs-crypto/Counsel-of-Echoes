@@ -11,6 +11,7 @@ export function mountProjectGraphs() {
   const loadForm = document.querySelector("#project-graph-load-form");
   const runIdField = document.querySelector("#project-graph-run-id");
   const projectIdField = document.querySelector("#project-graph-project-id");
+  const discovery = document.querySelector("#project-graph-discovery");
   let current = null;
   let busy = false;
 
@@ -43,6 +44,7 @@ export function mountProjectGraphs() {
       remember(current);
       renderProject(current);
       setStatus("Proposal persisted in RunStore. Review it before approving.", false);
+      void refreshDiscovery();
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Project planning failed.", true);
     } finally {
@@ -80,6 +82,7 @@ export function mountProjectGraphs() {
       remember(current);
       renderProject(current);
       setStatus("Exact-hash approval recorded. No tasks have been started.", false);
+      void refreshDiscovery();
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Approval failed.", true);
     } finally {
@@ -101,6 +104,37 @@ export function mountProjectGraphs() {
       setStatus(error instanceof Error ? error.message : "Project graph could not be loaded.", true);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function refreshDiscovery() {
+    if (!discovery) return;
+    discovery.replaceChildren(make("p", "project-task-meta", "Loading saved project graphs..."));
+    try {
+      const response = await fetch("/api/project-graphs");
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message ?? "Saved project graphs could not be listed.");
+      discovery.replaceChildren();
+      const projects = Array.isArray(body.projects) ? body.projects : [];
+      if (!projects.length) {
+        discovery.append(make("p", "project-task-meta", "No saved project graphs yet."));
+        return;
+      }
+      for (const project of projects) {
+        const item = make("article", "project-discovery-item");
+        const details = make("div", "");
+        details.append(
+          make("strong", "", project.objective),
+          make("small", "project-task-meta", `${project.status} · v${project.version} · ${project.projectId}`)
+        );
+        const button = make("button", "ghost-button", "Open");
+        button.type = "button";
+        button.addEventListener("click", () => void loadProject(project.runId, project.projectId));
+        item.append(details, button);
+        discovery.append(item);
+      }
+    } catch (error) {
+      discovery.replaceChildren(make("p", "project-task-meta", error instanceof Error ? error.message : "Saved project graphs could not be listed."));
     }
   }
 
@@ -272,6 +306,7 @@ export function mountProjectGraphs() {
   }
   setStatus("Generate a Council proposal or load an existing project by its RunStore identifiers.", false);
   return { refresh: () => {
+    void refreshDiscovery();
     if (remembered?.runId && remembered?.projectId) void loadProject(remembered.runId, remembered.projectId);
   } };
 }

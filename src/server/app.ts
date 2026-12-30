@@ -674,6 +674,46 @@ export function createApp({
     }
   });
 
+  app.get("/api/project-graphs", async (_request, response) => {
+    if (!(blackboard instanceof RunStoreBlackboardAdapter)) {
+      response.status(503).json({ message: "Blackboard runtime is unavailable." });
+      return;
+    }
+    try {
+      const graphStore = new ProjectExecutionGraphStore(blackboard);
+      const references = new Map<string, { runId: string; projectId: string }>();
+      for (const run of store.listRuns()) {
+        for (const event of run.events) {
+          if (event.type !== "collaboration.project.graph.created" &&
+              event.type !== "collaboration.project.graph.proposed") continue;
+          const graph = event.payload.graph as { projectId?: unknown } | undefined;
+          if (typeof graph?.projectId !== "string") continue;
+          references.set(`${run.runId}:${graph.projectId}`, { runId: run.runId, projectId: graph.projectId });
+        }
+      }
+      const projects = [];
+      for (const reference of references.values()) {
+        const project = await graphStore.read(reference.runId, reference.projectId);
+        if (!project) continue;
+        projects.push({
+          runId: project.runId,
+          projectId: project.projectId,
+          objective: project.graph.objective,
+          status: project.status,
+          version: project.version,
+          createdAt: project.graph.createdAt,
+          updatedAt: project.cursor.seq >= 0
+            ? store.getRun(project.runId)?.events.find((event) => event.seq === project.cursor.seq)?.ts ?? project.graph.createdAt
+            : project.graph.createdAt
+        });
+      }
+      projects.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+      response.json({ projects });
+    } catch (error) {
+      response.status(409).json({ message: errorMessage(error, "Project graph index could not be read.") });
+    }
+  });
+
   app.get("/api/project-graphs/:runId/:projectId", async (request, response) => {
     if (!(blackboard instanceof RunStoreBlackboardAdapter)) {
       response.status(503).json({ message: "Blackboard runtime is unavailable." });

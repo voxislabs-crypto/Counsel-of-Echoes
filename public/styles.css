@@ -687,6 +687,12 @@ dialog::backdrop { background: rgba(4, 3, 10, 0.72); }
 
 /* Project Execution Graph review */
 .project-graphs-view { display: flex; flex-direction: column; gap: 14px; }
+.project-graph-discovery { display: grid; gap: 8px; }
+.project-discovery-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border: 1px solid var(--line, #30343b); border-radius: 10px; }
+.project-discovery-item > div { min-width: 0; display: grid; gap: 4px; }
+.project-discovery-item strong { overflow-wrap: anywhere; }
+.project-graph-manual-load { margin-top: 12px; }
+.project-graph-manual-load summary { cursor: pointer; color: var(--muted, #9ca3af); }
 .project-graph-start, .project-graph-load, .project-graph-review { margin: 0; }
 .project-graph-start textarea, .project-graph-load input, .project-graph-load select,
 .project-graph-start select {

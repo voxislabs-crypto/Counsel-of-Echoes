@@ -465,15 +465,21 @@
           </section>
           <section class="panel project-graph-load">
             <div class="panel-head"><div><p class="kicker">Existing proposal</p><h2>Load from RunStore</h2></div></div>
-            <form id="project-graph-load-form" class="form-row">
-              <label for="project-graph-run-id">Source run ID
-                <input id="project-graph-run-id" autocomplete="off" placeholder="run_..." required />
-              </label>
-              <label for="project-graph-project-id">Project ID
-                <input id="project-graph-project-id" autocomplete="off" placeholder="project_..." required />
-              </label>
-              <button type="submit" class="ghost-button">Load proposal</button>
-            </form>
+            <div id="project-graph-discovery" class="project-graph-discovery" aria-live="polite">
+              <p class="project-task-meta">Loading saved project graphs...</p>
+            </div>
+            <details class="project-graph-manual-load">
+              <summary>Load by RunStore identifiers</summary>
+              <form id="project-graph-load-form" class="form-row">
+                <label for="project-graph-run-id">Source run ID
+                  <input id="project-graph-run-id" autocomplete="off" placeholder="Run ID" required />
+                </label>
+                <label for="project-graph-project-id">Project ID
+                  <input id="project-graph-project-id" autocomplete="off" placeholder="Project ID" required />
+                </label>
+                <button type="submit" class="ghost-button">Load proposal</button>
+              </form>
+            </details>
           </section>
           <section class="panel project-graph-review">
             <div class="panel-head">

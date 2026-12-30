@@ -232,9 +232,14 @@ test("project graph HTTP flow persists a proposal and requires CSRF plus exact-h
     runId: string;
     projectId: string;
     status: string;
+    version: number;
     approvedBy: string | null;
     proposalProvenance: { draftHash: string; planner: { seatId: string } } | null;
-    graph: { tasks: Array<{ requiredCapabilities: string[]; executionTarget: string }> };
+    graph: {
+      objective: string;
+      createdAt: string;
+      tasks: Array<{ requiredCapabilities: string[]; executionTarget: string }>;
+    };
   };
   assert.equal(project.status, "proposed");
   assert.equal(project.approvedBy, null);
@@ -246,6 +251,24 @@ test("project graph HTTP flow persists a proposal and requires CSRF plus exact-h
   const loaded = await request(harness, "/api/project-graphs/" + project.runId + "/" + project.projectId);
   assert.equal(loaded.status, 200);
   assert.deepEqual(loaded.body.project, project);
+
+  const discovered = await request(harness, "/api/project-graphs");
+  assert.equal(discovered.status, 200);
+  const discoveredProjects = discovered.body.projects as Array<{
+    runId: string; projectId: string; objective: string; status: string; version: number;
+    createdAt: string; updatedAt: string;
+  }>;
+  assert.equal(discoveredProjects.length, 1);
+  assert.deepEqual(discoveredProjects[0], {
+    runId: project.runId,
+    projectId: project.projectId,
+    objective: project.graph.objective,
+    status: "proposed",
+    version: project.version,
+    createdAt: project.graph.createdAt,
+    updatedAt: discoveredProjects[0]!.updatedAt
+  });
+  assert.equal(typeof discoveredProjects[0]?.updatedAt, "string");
 
   const wrongHash = await request(harness, "/api/project-graphs/" + project.runId + "/" + project.projectId + "/approve", {
     method: "POST",
@@ -267,6 +290,10 @@ test("project graph HTTP flow persists a proposal and requires CSRF plus exact-h
   const afterApproval = await request(harness, "/api/project-graphs/" + project.runId + "/" + project.projectId);
   assert.equal(afterApproval.status, 200);
   assert.equal((afterApproval.body.project as typeof project).status, "approved");
+  const rediscovered = await request(harness, "/api/project-graphs");
+  assert.equal(rediscovered.status, 200);
+  assert.equal((rediscovered.body.projects as Array<{ status: string; version: number }>)[0]?.status, "approved");
+  assert.equal((rediscovered.body.projects as Array<{ status: string; version: number }>)[0]?.version, approvedProject.version);
   assert.equal(harness.store.getRun(project.runId)?.events.some((event) => event.type === "collaboration.project.execution.transition.recorded"), true);
 });
 
