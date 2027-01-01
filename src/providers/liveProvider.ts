@@ -307,6 +307,11 @@ export class LiveProvider implements CouncilProvider {
         { role: "user", content: user }
       ],
       temperature: 0.4,
+      ...(this.config.kind === "groq" && this.config.modelName.startsWith("qwen/qwen3.8-")
+        ? { reasoning_effort: "none" }
+        : this.config.kind === "groq" && this.config.modelName.startsWith("openai/gpt-oss-")
+          ? { reasoning_effort: "low" }
+          : {}),
       response_format: { type: "json_object" }
     };
     const requestInit: RequestInit = {
@@ -493,18 +498,36 @@ function isTransientTransportError(error: unknown): boolean {
 }
 
 function parseJsonObject(value: string): Record<string, unknown> {
-  const trimmed = value.trim();
-
   try {
-    return JSON.parse(trimmed) as Record<string, unknown>;
-  } catch {
+    return JSON.parse(value) as Record<string, unknown>;
+  } catch (error) {
+    const trimmed = value.trim();
     const start = trimmed.indexOf("{");
-    const end = trimmed.lastIndexOf("}");
-
-    if (start === -1 || end === -1 || end <= start) {
-      throw new Error("Response did not include a JSON object");
+    if (start < 0) throw error;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let end = -1;
+    for (let index = start; index < trimmed.length; index += 1) {
+      const character = trimmed[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (character === "\\") escaped = true;
+        else if (character === '"') inString = false;
+        continue;
+      }
+      if (character === '"') inString = true;
+      else if (character === "{") depth += 1;
+      else if (character === "}") {
+        depth -= 1;
+        if (depth === 0) { end = index; break; }
+      }
     }
-
-    return JSON.parse(trimmed.slice(start, end + 1)) as Record<string, unknown>;
+    if (end < 0) throw error;
+    const parsed = JSON.parse(trimmed.slice(start, end + 1)) as Record<string, unknown>;
+    const leadingChars = start;
+    const trailingChars = trimmed.length - end - 1;
+    if (leadingChars > 0 || trailingChars > 0) parsed.__providerOutputEnvelope = { leadingChars, trailingChars };
+    return parsed;
   }
 }

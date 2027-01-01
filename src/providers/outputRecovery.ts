@@ -148,14 +148,22 @@ function evaluate<T>(options: RecoverOptions<T>, source: Record<string, unknown>
   issues: ValidationIssue[];
   parsed?: T;
 } {
+  const envelope = source.__providerOutputEnvelope as { leadingChars?: unknown; trailingChars?: unknown } | undefined;
+  const cleanSource = { ...source };
+  delete cleanSource.__providerOutputEnvelope;
   let notes: NormalizationNote[] = [];
-  let record = source;
+  if (envelope) {
+    const leadingChars = typeof envelope.leadingChars === "number" ? envelope.leadingChars : 0;
+    const trailingChars = typeof envelope.trailingChars === "number" ? envelope.trailingChars : 0;
+    notes.push({ field: "provider_output", action: `extracted the first JSON object; ignored ${leadingChars} leading and ${trailingChars} trailing non-JSON characters` });
+  }
+  let record = cleanSource;
   const issues: ValidationIssue[] = [];
 
   try {
-    const normalized = options.normalize(source);
+    const normalized = options.normalize(cleanSource);
     record = normalized.record;
-    notes = normalized.notes;
+    notes = [...notes, ...normalized.notes];
     issues.push(...normalized.issues);
   } catch (error) {
     issues.push({

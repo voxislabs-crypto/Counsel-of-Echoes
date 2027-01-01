@@ -165,17 +165,18 @@ test("groq retries JSON validation failures without provider JSON mode", async (
 test("groq retries one HTTP-200 empty response without provider JSON mode", async () => {
   let hits = 0;
   const bodies: Array<Record<string, unknown>> = [];
+  const traces: Array<{ normalizations: Array<{ field: string; action: string }> }> = [];
   const server = await listen(async (request, response) => {
     hits += 1;
     bodies.push(JSON.parse(await readBody(request)) as Record<string, unknown>);
     response.writeHead(200, { "Content-Type": "application/json" });
-    response.end(JSON.stringify({ choices: [{ message: { content: hits === 1 ? "" : proposalJson("gpt", "groq-test") } }] }));
+    response.end(JSON.stringify({ choices: [{ message: { content: hits === 1 ? "" : proposalJson("gpt", "groq-test") + "\nTrailing provider commentary" } }] }));
   });
   try {
     const provider = new LiveProvider({
       kind: "groq",
       apiKey: "local-groq-key",
-      modelName: "groq-test",
+      modelName: "openai/gpt-oss-120b",
       agentId: "gpt",
       endpoint: server.base + "/v1",
       timeoutMs: 2_000
@@ -183,12 +184,39 @@ test("groq retries one HTTP-200 empty response without provider JSON mode", asyn
     const proposal = await provider.propose({
       question: "Should Groq recover from an empty successful response?",
       context: "",
-      peers: ["claude", "grok"]
+      peers: ["claude", "grok"],
+      onOutputTrace: (trace) => traces.push(trace)
     });
     assert.equal(proposal.agentId, "gpt");
     assert.equal(hits, 2);
+    assert.equal(bodies[0].reasoning_effort, "low");
+    assert.equal(bodies[1].reasoning_effort, "low");
     assert.deepEqual(bodies[0].response_format, { type: "json_object" });
     assert.equal("response_format" in bodies[1], false);
+    assert.ok(traces.some((trace) => trace.normalizations.some((note) => note.field === "provider_output" && note.action.includes("trailing non-JSON characters"))));
+  } finally {
+    await server.close();
+  }
+});
+test("groq Qwen 3.8 uses non-reasoning mode for structured output", async () => {
+  let requestBody: Record<string, unknown> | undefined;
+  const server = await listen(async (request, response) => {
+    requestBody = JSON.parse(await readBody(request)) as Record<string, unknown>;
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ choices: [{ message: { content: proposalJson("grok", "qwen") } }] }));
+  });
+  try {
+    const provider = new LiveProvider({
+      kind: "groq",
+      apiKey: "local-groq-key",
+      modelName: "qwen/qwen3.8-27b",
+      agentId: "grok",
+      endpoint: server.base + "/v1",
+      timeoutMs: 2_000
+    });
+    const proposal = await provider.propose({ question: "Return a structured proposal.", context: "", peers: ["gpt", "claude"] });
+    assert.equal(proposal.agentId, "grok");
+    assert.equal(requestBody?.reasoning_effort, "none");
   } finally {
     await server.close();
   }

@@ -50,6 +50,32 @@ test("the proposal prompt states every required field, including confidence", ()
   assert.match(prompt, /claims: an array of 2 to 5 claims/);
 });
 
+test("missing claim rationale uses an explicitly traced statement fallback", async () => {
+  const raw = rawProposal() as Record<string, unknown>;
+  const claims = raw.claims as Array<Record<string, unknown>>;
+  delete claims[0].rationale;
+  const traces: unknown[] = [];
+  const proposal = await resolveOllamaProposal("gpt", "llama3.1:8b", raw, async () => {
+    throw new Error("repair should not be needed");
+  }, { onTrace: (trace) => traces.push(trace) });
+  assert.equal(proposal.claims[0].rationale, proposal.claims[0].statement);
+  const trace = traces[0] as { normalizations: Array<{ field: string; action: string }> };
+  assert.ok(trace.normalizations.some((note) => note.field === "claims.0.rationale" && note.action.includes("not an independent justification")));
+});
+test("proposal assumptions and risks are bounded with explicit normalization trace", async () => {
+  const traces: unknown[] = [];
+  const proposal = await resolveOllamaProposal("gpt", "llama3.1:8b", rawProposal({
+    assumptions: ["A1", "A2", "A3", "A4", "A5"],
+    risks: ["R1", "R2", "R3", "R4", "R5"]
+  }), async () => { throw new Error("repair should not be needed"); }, {
+    onTrace: (trace) => traces.push(trace)
+  });
+  assert.deepEqual(proposal.assumptions, ["A1", "A2", "A3", "A4"]);
+  assert.deepEqual(proposal.risks, ["R1", "R2", "R3", "R4"]);
+  const trace = traces[0] as { normalizations: Array<{ field: string; action: string }> };
+  assert.ok(trace.normalizations.some((note) => note.field === "assumptions" && note.action.includes("trimmed list from 5 to 4")));
+  assert.ok(trace.normalizations.some((note) => note.field === "risks" && note.action.includes("trimmed list from 5 to 4")));
+});
 test("a missing confidence is requested once and valid claims stay", async () => {
   let calls = 0;
   const original = rawProposal();

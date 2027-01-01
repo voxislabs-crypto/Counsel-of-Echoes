@@ -20,8 +20,8 @@ export const proposalFieldGuide = {
   stance: "a non-empty string",
   summary: "a non-empty string",
   claims: "an array of 2 to 5 claims, each with id, statement, rationale, confidence (number from 0 to 1), risk, and evidenceIds (at most 3 strings copied from the bundle)",
-  assumptions: "an array of 1 to 4 plain strings, not objects",
-  risks: "an array of 1 to 4 plain strings, not objects",
+  assumptions: "an array of 1 to 4 plain strings, not objects, ordered most important first",
+  risks: "an array of 1 to 4 plain strings, not objects, ordered most important first",
   confidence: "a number from 0 to 1. Do not omit it and do not substitute a default"
 } as const;
 
@@ -123,6 +123,10 @@ function renderList(field: string, value: unknown, notes: NormalizationNote[]): 
     if (JSON.stringify(rendered) !== JSON.stringify(value)) {
       notes.push({ field, action: "rendered list items as plain strings" });
     }
+    if ((field === "assumptions" || field === "risks") && rendered.length > 4) {
+      notes.push({ field, action: `trimmed list from ${rendered.length} to 4 items to satisfy the proposal contract; preserved original order` });
+      return rendered.slice(0, 4);
+    }
     return rendered;
   } catch (error) {
     notes.push({
@@ -137,6 +141,12 @@ function renderClaim(claim: unknown, index: number, notes: NormalizationNote[]):
   if (!claim || typeof claim !== "object" || Array.isArray(claim)) return claim;
   const copy = { ...(claim as Record<string, unknown>) };
   copy.confidence = renderConfidence(`claims.${index}.confidence`, copy.confidence, notes);
+  if (typeof copy.rationale !== "string" || !copy.rationale.trim()) {
+    if (typeof copy.statement === "string" && copy.statement.trim()) {
+      copy.rationale = copy.statement.trim();
+      notes.push({ field: `claims.${index}.rationale`, action: "used claim statement as fallback because the model omitted a separate rationale; this is not an independent justification" });
+    }
+  }
   return copy;
 }
 
