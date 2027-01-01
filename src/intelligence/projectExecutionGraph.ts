@@ -245,12 +245,13 @@ export class ProjectExecutionGraphStore {
     phaseId: string;
     startedAt: string;
     actionId?: string;
+    expectedVersion?: number;
   }): Promise<ProjectExecutionState> {
     return this.transition(input, {
       kind: "phase_started",
       phaseId: input.phaseId,
       startedAt: input.startedAt
-    });
+    }, input.expectedVersion);
   }
 
   async startTask(input: {
@@ -496,13 +497,14 @@ export class ProjectExecutionGraphStore {
     evidenceRefs: string[];
     completedAt: string;
     actionId?: string;
+    expectedVersion?: number;
   }): Promise<ProjectExecutionState> {
     return this.transition(input, {
       kind: "phase_completed",
       phaseId: input.phaseId,
       evidenceRefs: input.evidenceRefs,
       completedAt: input.completedAt
-    });
+    }, input.expectedVersion);
   }
 
   async reopenPhase(input: {

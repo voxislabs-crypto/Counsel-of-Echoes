@@ -1,5 +1,5 @@
 import express from "express";
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { RunStore, type SessionLifecycleEventInput } from "../store/runStore.js";
 import { CouncilService } from "../core/council.js";
@@ -901,6 +901,55 @@ export function createApp({
     }
   });
 
+  app.post("/api/project-graphs/:runId/:projectId/phases/:phaseId/start", async (request, response) => {
+    const identity = sessionAuthority.resolve(readCookie(request.headers.cookie, "coe_session"));
+    if (!identity || !sessionAuthority.verifyCsrf(identity, request.get("x-coe-csrf"))) {
+      response.status(401).json({ message: "A valid local session and session-bound CSRF token are required." });
+      return;
+    }
+    if (!(blackboard instanceof RunStoreBlackboardAdapter) || !projectExecutionRuntime) {
+      response.status(503).json({ message: "Project execution runtime is unavailable." });
+      return;
+    }
+    if (!projectExecutionRuntime.policy.enabled) {
+      response.status(409).json({ message: "Phase start is disabled by the host autonomy policy. The phase was not changed." });
+      return;
+    }
+    const expectedGraphVersion = request.body?.expectedGraphVersion;
+    if (!Number.isInteger(expectedGraphVersion) || expectedGraphVersion < 1) {
+      response.status(400).json({ message: "A positive expectedGraphVersion is required." });
+      return;
+    }
+    try {
+      const state = await projectExecutionRuntime.graphStore.read(request.params.runId, request.params.projectId);
+      if (!state) {
+        response.status(404).json({ message: "Project graph not found." });
+        return;
+      }
+      if (state.version !== expectedGraphVersion) {
+        response.status(409).json({ message: "Project graph changed; refresh before starting the phase.", currentVersion: state.version });
+        return;
+      }
+      if (state.status !== "running") {
+        response.status(409).json({ message: "Only a running project can start another phase." });
+        return;
+      }
+      const updated = await projectExecutionRuntime.graphStore.startPhase({
+        runId: state.runId,
+        projectId: state.projectId,
+        phaseId: request.params.phaseId,
+        startedAt: new Date().toISOString(),
+        expectedVersion: expectedGraphVersion,
+        actionId: "project-phase-start:" + state.projectId + ":" + request.params.phaseId + ":v" + expectedGraphVersion + ":session:" + identity.sessionId
+      });
+      response.status(200).json({ project: updated });
+    } catch (error) {
+      const message = errorMessage(error, "Project phase could not be started.");
+      const status = message.startsWith("Unknown run:") || message.startsWith("Unknown project graph:") ? 404 : 409;
+      response.status(status).json({ message });
+    }
+  });
+
   app.post("/api/project-graphs/:runId/:projectId/dispatch", async (request, response) => {
     const identity = sessionAuthority.resolve(readCookie(request.headers.cookie, "coe_session"));
     if (!identity || !sessionAuthority.verifyCsrf(identity, request.get("x-coe-csrf"))) {
@@ -946,6 +995,147 @@ export function createApp({
       response.status(200).json({ result });
     } catch (error) {
       const message = errorMessage(error, "Project Council dispatch failed.");
+      const status = message.startsWith("Unknown run:") || message.startsWith("Unknown project graph:") ? 404 : 409;
+      response.status(status).json({ message });
+    }
+  });
+
+  app.post("/api/project-graphs/:runId/:projectId/phases/:phaseId/criteria/:criterionId/review", async (request, response) => {
+    const identity = sessionAuthority.resolve(readCookie(request.headers.cookie, "coe_session"));
+    if (!identity || !sessionAuthority.verifyCsrf(identity, request.get("x-coe-csrf"))) {
+      response.status(401).json({ message: "A valid local session and session-bound CSRF token are required." });
+      return;
+    }
+    if (!(blackboard instanceof RunStoreBlackboardAdapter) || !projectExecutionRuntime) {
+      response.status(503).json({ message: "Project execution runtime is unavailable." });
+      return;
+    }
+    const expectedGraphVersion = request.body?.expectedGraphVersion;
+    const result = request.body?.result;
+    const note = typeof request.body?.note === "string" ? request.body.note.trim() : "";
+    if (!Number.isInteger(expectedGraphVersion) || expectedGraphVersion < 1 ||
+        result !== "passed" || note.length < 8 || note.length > 4000) {
+      response.status(400).json({ message: "A positive expectedGraphVersion, passed result, and an 8–4000 character review note are required." });
+      return;
+    }
+    try {
+      const state = await projectExecutionRuntime.graphStore.read(request.params.runId, request.params.projectId);
+      if (!state) {
+        response.status(404).json({ message: "Project graph not found." });
+        return;
+      }
+      if (state.version !== expectedGraphVersion) {
+        response.status(409).json({ message: "Project graph changed; refresh before recording phase verification.", currentVersion: state.version });
+        return;
+      }
+      const phase = state.phases.find((item) => item.phaseId === request.params.phaseId);
+      const criterion = state.graph.acceptanceCriteria.find((item) => item.criterionId === request.params.criterionId);
+      if (!phase || !criterion || criterion.ownerKind !== "phase" || criterion.ownerId !== request.params.phaseId) {
+        response.status(404).json({ message: "Phase acceptance criterion not found." });
+        return;
+      }
+      if (phase.status !== "active") {
+        response.status(409).json({ message: "Phase criteria can only be reviewed while the phase is active." });
+        return;
+      }
+      if (criterion.verificationMethod !== "human_review" && criterion.verificationMethod !== "manual_check") {
+        response.status(409).json({ message: "This criterion requires its configured trusted verifier; it cannot be attested through the human review route." });
+        return;
+      }
+      const reviewId = randomUUID();
+      const evidenceRef = "human-phase-review:" + reviewId;
+      const evidenceSha256 = createHash("sha256")
+        .update([state.runId, state.projectId, phase.phaseId, criterion.criterionId, result, note, identity.userId, identity.sessionId].join("\\0"))
+        .digest("hex");
+      const updated = await projectExecutionRuntime.graphStore.recordTrustedPhaseReview({
+        runId: state.runId,
+        projectId: state.projectId,
+        ownerId: phase.phaseId,
+        criterionId: criterion.criterionId,
+        result,
+        evidenceRef,
+        evidenceSha256,
+        note,
+        reviewer: identity.userId + "@session:" + identity.sessionId,
+        reviewedAt: new Date().toISOString(),
+        actionId: "human-phase-review:" + reviewId
+      });
+      response.status(200).json({ project: updated });
+    } catch (error) {
+      const message = errorMessage(error, "Phase criterion review could not be recorded.");
+      const status = message.startsWith("Unknown run:") || message.startsWith("Unknown project graph:") ? 404 : 409;
+      response.status(status).json({ message });
+    }
+  });
+
+  app.post("/api/project-graphs/:runId/:projectId/phases/:phaseId/complete", async (request, response) => {
+    const identity = sessionAuthority.resolve(readCookie(request.headers.cookie, "coe_session"));
+    if (!identity || !sessionAuthority.verifyCsrf(identity, request.get("x-coe-csrf"))) {
+      response.status(401).json({ message: "A valid local session and session-bound CSRF token are required." });
+      return;
+    }
+    if (!(blackboard instanceof RunStoreBlackboardAdapter) || !projectExecutionRuntime) {
+      response.status(503).json({ message: "Project execution runtime is unavailable." });
+      return;
+    }
+    const expectedGraphVersion = request.body?.expectedGraphVersion;
+    if (!Number.isInteger(expectedGraphVersion) || expectedGraphVersion < 1) {
+      response.status(400).json({ message: "A positive expectedGraphVersion is required." });
+      return;
+    }
+    try {
+      const state = await projectExecutionRuntime.graphStore.read(request.params.runId, request.params.projectId);
+      if (!state) {
+        response.status(404).json({ message: "Project graph not found." });
+        return;
+      }
+      if (state.version !== expectedGraphVersion) {
+        response.status(409).json({ message: "Project graph changed; refresh before completing the phase.", currentVersion: state.version });
+        return;
+      }
+      const definition = state.graph.phases.find((phase) => phase.phaseId === request.params.phaseId);
+      const phase = state.phases.find((item) => item.phaseId === request.params.phaseId);
+      if (!definition || !phase) {
+        response.status(404).json({ message: "Project phase not found." });
+        return;
+      }
+      if (phase.status !== "active") {
+        response.status(409).json({ message: "Only an active phase can be submitted for milestone review." });
+        return;
+      }
+      const requiredCriteria = state.graph.acceptanceCriteria.filter((criterion) =>
+        criterion.ownerKind === "phase" && criterion.ownerId === phase.phaseId && criterion.required
+      );
+      const unverifiedCriteria = requiredCriteria.filter((criterion) => {
+        const evidence = state.verifications.find((item) =>
+          item.ownerKind === "phase" && item.ownerId === phase.phaseId &&
+          item.criterionId === criterion.criterionId && item.attempt === 0
+        );
+        return !evidence || evidence.result !== "passed" || !evidence.trusted;
+      });
+      if (unverifiedCriteria.length > 0) {
+        response.status(409).json({
+          message: "Required phase acceptance criteria need trusted passing verification before completion.",
+          unverifiedCriterionIds: unverifiedCriteria.map((criterion) => criterion.criterionId)
+        });
+        return;
+      }
+      const taskIds = new Set(definition.taskIds);
+      const evidenceRefs = state.tasks
+        .filter((task) => taskIds.has(task.taskId) && task.status === "completed")
+        .flatMap((task) => task.outputs.map((output) => output.artifactRef));
+      const updated = await projectExecutionRuntime.graphStore.completePhase({
+        runId: state.runId,
+        projectId: state.projectId,
+        phaseId: phase.phaseId,
+        evidenceRefs,
+        completedAt: new Date().toISOString(),
+        expectedVersion: expectedGraphVersion,
+        actionId: "project-phase-complete:" + state.projectId + ":" + phase.phaseId + ":v" + expectedGraphVersion + ":session:" + identity.sessionId
+      });
+      response.status(200).json({ project: updated });
+    } catch (error) {
+      const message = errorMessage(error, "Project phase could not be completed.");
       const status = message.startsWith("Unknown run:") || message.startsWith("Unknown project graph:") ? 404 : 409;
       response.status(status).json({ message });
     }

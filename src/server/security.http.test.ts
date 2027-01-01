@@ -85,6 +85,18 @@ test("project dispatch route requires an authenticated session before checking r
     method: "POST", body: { expectedGraphVersion: 1 }
   });
   assert.equal(startResponse.status, 401);
+  const phaseStart = await request(harness, "/api/project-graphs/run_fixture/project_fixture/phases/phase_fixture/start", {
+    method: "POST", body: { expectedGraphVersion: 1 }
+  });
+  assert.equal(phaseStart.status, 401);
+  const phaseComplete = await request(harness, "/api/project-graphs/run_fixture/project_fixture/phases/phase_fixture/complete", {
+    method: "POST", body: { expectedGraphVersion: 1 }
+  });
+  assert.equal(phaseComplete.status, 401);
+  const phaseReview = await request(harness, "/api/project-graphs/run_fixture/project_fixture/phases/phase_fixture/criteria/criterion_fixture/review", {
+    method: "POST", body: { expectedGraphVersion: 1, result: "passed", note: "Verified the phase criteria." }
+  });
+  assert.equal(phaseReview.status, 401);
 });
 
 
@@ -125,6 +137,10 @@ test("project dispatch HTTP route executes an enabled controlled runtime with se
     phases: [{
       phaseId: "phase_http_dispatch_01", title: "Evidence", description: "Produce evidence.",
       dependsOnPhaseIds: [], taskIds: ["task_http_dispatch_01"],
+      acceptanceCriterionIds: ["criterion_http_phase_01"], required: true
+    }, {
+      phaseId: "phase_http_dispatch_02", title: "Follow-up", description: "Continue after accepted evidence.",
+      dependsOnPhaseIds: ["phase_http_dispatch_01"], taskIds: ["task_http_dispatch_02"],
       acceptanceCriterionIds: [], required: true
     }],
     tasks: [{
@@ -137,12 +153,27 @@ test("project dispatch HTTP route executes an enabled controlled runtime with se
       acceptanceCriterionIds: ["criterion_http_dispatch_01"], executionTarget: "council",
       priority: 80, required: true,
       budgets: { maxAttempts: 1, timeoutMs: 60_000, maxOutputChars: 4000, maxProviderCalls: 1 }
+    }, {
+      taskId: "task_http_dispatch_02", phaseId: "phase_http_dispatch_02",
+      title: "Continue follow-up", description: "Prepare the follow-up task.",
+      category: "research", dependsOnTaskIds: ["task_http_dispatch_01"],
+      requiredCapabilities: ["reasoning", "structured_output"], resources: [],
+      inputArtifactRefs: [],
+      outputContracts: [{ contractId: "followup", description: "Follow-up artifact", required: true }],
+      acceptanceCriterionIds: [], executionTarget: "council",
+      priority: 70, required: false,
+      budgets: { maxAttempts: 1, timeoutMs: 60_000, maxOutputChars: 4000, maxProviderCalls: 1 }
     }],
     acceptanceCriteria: [{
       criterionId: "criterion_http_dispatch_01", ownerKind: "task",
       ownerId: "task_http_dispatch_01",
       description: "The artifact is present and matches its recorded digest.",
       verificationMethod: "artifact_integrity", required: true
+    }, {
+      criterionId: "criterion_http_phase_01", ownerKind: "phase",
+      ownerId: "phase_http_dispatch_01",
+      description: "A human reviewer confirms the phase deliverable is suitable for the next phase.",
+      verificationMethod: "human_review", required: true
     }],
     resources: [], maxParallelTasks: 1, constraints: ["No Forge or deployment."],
     assumptions: ["A single textual artifact is sufficient."], openQuestions: [], createdAt: now
@@ -183,6 +214,56 @@ test("project dispatch HTTP route executes an enabled controlled runtime with se
   const after = await executionRuntime.graphStore.read(run.runId, graph.projectId);
   assert.equal(after?.tasks[0]?.status, "completed");
   assert.equal((response.body.result as { results: Array<{ status: string }> }).results[0]?.status, "completed");
+  const preReviewState = await executionRuntime.graphStore.read(run.runId, graph.projectId);
+  assert.ok(preReviewState);
+  const prematureStart = await request(harness, `/api/project-graphs/${run.runId}/${graph.projectId}/phases/phase_http_dispatch_02/start`, {
+    method: "POST", cookie, csrf: csrfToken,
+    body: { expectedGraphVersion: preReviewState.version }
+  });
+  assert.equal(prematureStart.status, 409, "A dependent phase must not start before its prerequisite is accepted.");
+  const prematureComplete = await request(harness, `/api/project-graphs/${run.runId}/${graph.projectId}/phases/phase_http_dispatch_01/complete`, {
+    method: "POST", cookie, csrf: csrfToken,
+    body: { expectedGraphVersion: preReviewState.version }
+  });
+  assert.equal(prematureComplete.status, 409, "Required phase criteria must pass trusted verification before completion.");
+  const rejectedManualFailure = await request(harness, `/api/project-graphs/${run.runId}/${graph.projectId}/phases/phase_http_dispatch_01/criteria/criterion_http_phase_01/review`, {
+    method: "POST", cookie, csrf: csrfToken,
+    body: { expectedGraphVersion: preReviewState.version, result: "failed", note: "The criterion has not yet been satisfied." }
+  });
+  assert.equal(rejectedManualFailure.status, 400, "The human attestation route records passing evidence only; an unmet criterion remains open.");
+  const phaseVerification = await request(harness, `/api/project-graphs/${run.runId}/${graph.projectId}/phases/phase_http_dispatch_01/criteria/criterion_http_phase_01/review`, {
+    method: "POST", cookie, csrf: csrfToken,
+    body: {
+      expectedGraphVersion: preReviewState.version,
+      result: "passed",
+      note: "Reviewed the produced evidence artifact and confirmed it is sufficient for the dependent follow-up phase."
+    }
+  });
+  assert.equal(phaseVerification.status, 200, phaseVerification.raw);
+  const phaseVerifiedState = await executionRuntime.graphStore.read(run.runId, graph.projectId);
+  assert.ok(phaseVerifiedState);
+  assert.equal(phaseVerifiedState.verifications.find((item) => item.criterionId === "criterion_http_phase_01")?.trusted, true);
+  const completePhase = await request(harness, `/api/project-graphs/${run.runId}/${graph.projectId}/phases/phase_http_dispatch_01/complete`, {
+    method: "POST", cookie, csrf: csrfToken,
+    body: { expectedGraphVersion: phaseVerifiedState.version }
+  });
+  assert.equal(completePhase.status, 200, completePhase.raw);
+  const completedState = completePhase.body.project as { version: number; phases: Array<{ phaseId: string; status: string }> };
+  assert.equal(completedState.phases.find((phase) => phase.phaseId === "phase_http_dispatch_01")?.status, "completed");
+  const review = await request(harness, `/api/project-graphs/${run.runId}/${graph.projectId}/milestones/phase_http_dispatch_01/reviews`, {
+    method: "POST", cookie, csrf: csrfToken,
+    body: { decision: "accept", comment: "", expectedGraphVersion: completedState.version }
+  });
+  assert.equal(review.status, 201, review.raw);
+  const acceptedState = await executionRuntime.graphStore.read(run.runId, graph.projectId);
+  assert.ok(acceptedState);
+  assert.equal(acceptedState.milestoneReviews.at(-1)?.decision, "accept");
+  const nextPhase = await request(harness, `/api/project-graphs/${run.runId}/${graph.projectId}/phases/phase_http_dispatch_02/start`, {
+    method: "POST", cookie, csrf: csrfToken,
+    body: { expectedGraphVersion: acceptedState.version }
+  });
+  assert.equal(nextPhase.status, 200, nextPhase.raw);
+  assert.equal((nextPhase.body.project as { phases: Array<{ phaseId: string; status: string }> }).phases.find((phase) => phase.phaseId === "phase_http_dispatch_02")?.status, "active");
 });
 
 test("project dispatch HTTP route returns 409 with disabled policy before any task claim or provider call", async (context) => {
@@ -213,6 +294,12 @@ test("project dispatch HTTP route returns 409 with disabled policy before any ta
   });
   assert.equal(startResponse.status, 409);
   assert.match(String(startResponse.body.message), /disabled by the host autonomy policy/);
+  const phaseStart = await request(harness, "/api/project-graphs/run_disabled_123/project_disabled_123/phases/phase_disabled_01/start", {
+    method: "POST", cookie, csrf: csrfToken,
+    body: { expectedGraphVersion: 1 }
+  });
+  assert.equal(phaseStart.status, 409);
+  assert.match(String(phaseStart.body.message), /disabled by the host autonomy policy/);
   const response = await request(harness, "/api/project-graphs/run_disabled_123/project_disabled_123/dispatch", {
     method: "POST", cookie, csrf: csrfToken,
     body: { expectedGraphVersion: 1, leaseDurationMs: 30_000 }

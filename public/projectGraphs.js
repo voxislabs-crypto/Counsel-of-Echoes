@@ -235,6 +235,79 @@ export function mountProjectGraphs() {
     }
   }
 
+  async function reviewPhaseCriterion(phaseId, criterionId, result, note) {
+    if (busy || !current) return;
+    const trimmedNote = String(note ?? "").trim();
+    if (trimmedNote.length < 8 || trimmedNote.length > 4000) {
+      setStatus("Phase review notes must be between 8 and 4000 characters.", true);
+      return;
+    }
+    if (!window.confirm("Record this authenticated human/manual phase verification as " + result + "?")) return;
+    setBusy(true, "Recording trusted phase verification...");
+    try {
+      const sessionResponse = await fetch("/api/auth/session", { cache: "no-store" });
+      const session = await sessionResponse.json().catch(() => ({}));
+      if (!sessionResponse.ok || typeof session.csrfToken !== "string") {
+        throw new Error(session.message ?? "A local phase-review session could not be established.");
+      }
+      const response = await fetch(
+        "/api/project-graphs/" + encodeURIComponent(current.runId) + "/" + encodeURIComponent(current.projectId) +
+        "/phases/" + encodeURIComponent(phaseId) + "/criteria/" + encodeURIComponent(criterionId) + "/review",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-COE-CSRF": session.csrfToken },
+          body: JSON.stringify({ expectedGraphVersion: current.version, result, note: trimmedNote })
+        }
+      );
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message ?? "Phase verification failed.");
+      current = body.project;
+      remember(current);
+      renderProject(current);
+      setStatus("Authenticated human/manual verification recorded: " + result + ".", false);
+      void refreshDiscovery();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Phase verification failed.", true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function transitionPhase(phaseId, action) {
+    if (busy || !current) return;
+    const label = action === "start" ? "Start this dependent phase?" : "Submit this phase for milestone review?";
+    if (!window.confirm(label)) return;
+    setBusy(true, action === "start" ? "Starting dependent phase..." : "Completing phase...");
+    try {
+      const sessionResponse = await fetch("/api/auth/session", { cache: "no-store" });
+      const session = await sessionResponse.json().catch(() => ({}));
+      if (!sessionResponse.ok || typeof session.csrfToken !== "string") {
+        throw new Error(session.message ?? "A local phase-transition session could not be established.");
+      }
+      const suffix = action === "start" ? "start" : "complete";
+      const response = await fetch(
+        "/api/project-graphs/" + encodeURIComponent(current.runId) + "/" + encodeURIComponent(current.projectId) +
+        "/phases/" + encodeURIComponent(phaseId) + "/" + suffix,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-COE-CSRF": session.csrfToken },
+          body: JSON.stringify({ expectedGraphVersion: current.version })
+        }
+      );
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message ?? "Phase transition failed.");
+      current = body.project;
+      remember(current);
+      renderProject(current);
+      setStatus(action === "start" ? "Dependent phase started. No tasks were dispatched; dispatch remains a separate manual action." : "Phase completed and is ready for milestone review.", false);
+      void refreshDiscovery();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Phase transition failed.", true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function submitMilestoneReview(phaseId, decision, comment) {
     if (busy || !current) return;
     const trimmedComment = String(comment ?? "").trim();
@@ -389,8 +462,78 @@ export function mountProjectGraphs() {
         card.append(make("h4", "", "Phase acceptance"));
         appendList(card, criteria.map((item) => item.description));
       }
+      for (const criterion of graph.acceptanceCriteria.filter((item) =>
+        item.ownerKind === "phase" && item.ownerId === phase.phaseId && item.required
+      )) {
+        const evidence = (project.verifications ?? []).find((item) =>
+          item.ownerKind === "phase" && item.ownerId === phase.phaseId &&
+          item.criterionId === criterion.criterionId && item.attempt === 0
+        );
+        card.append(make("h4", "", "Required phase criterion"));
+        card.append(make("p", "project-description", criterion.description));
+        if (evidence) {
+          card.append(make("p", "project-task-meta", "Verification: " + evidence.result + " · " + evidence.verifier));
+          card.append(make("p", "project-task-meta", evidence.note));
+        } else if (phaseState?.status === "active" &&
+          (criterion.verificationMethod === "human_review" || criterion.verificationMethod === "manual_check")) {
+          const note = make("textarea", "project-review-comment");
+          note.rows = 3;
+          note.maxLength = 4000;
+          note.placeholder = "Record the evidence and rationale for this human/manual check (8–4000 characters).";
+          const actions = make("div", "project-review-actions");
+          const reviewButton = make("button", "ghost-button", "Confirm criterion passed");
+          reviewButton.type = "button";
+          reviewButton.disabled = busy;
+          reviewButton.addEventListener("click", () => void reviewPhaseCriterion(phase.phaseId, criterion.criterionId, "passed", note.value));
+          actions.append(reviewButton);
+          card.append(note, actions);
+        } else if (phaseState?.status === "active") {
+          card.append(make("p", "project-task-meta", "This criterion requires its configured trusted verifier; manual attestation is not permitted."));
+        }
+      }
       const reviews = (project.milestoneReviews ?? []).filter((item) => item.phaseId === phase.phaseId);
       const latestReview = reviews.at(-1);
+      if (phaseState?.status === "active") {
+        const phaseTasks = graph.tasks.filter((task) => task.phaseId === phase.phaseId);
+        const phaseTaskStates = project.tasks.filter((task) => phaseTasks.some((definition) => definition.taskId === task.taskId));
+        const requiredPhaseCriteria = graph.acceptanceCriteria.filter((criterion) =>
+          criterion.ownerKind === "phase" && criterion.ownerId === phase.phaseId && criterion.required
+        );
+        const requiredTasksComplete = phaseTasks.filter((task) => task.required)
+          .every((task) => phaseTaskStates.find((runtime) => runtime.taskId === task.taskId)?.status === "completed");
+        const noActiveOrPendingTasks = phaseTaskStates.every((task) =>
+          task.status !== "pending" && task.status !== "running" && task.status !== "verifying");
+        const requiredCriteriaPassed = requiredPhaseCriteria.every((criterion) => {
+          const evidence = (project.verifications ?? []).find((item) =>
+            item.ownerKind === "phase" && item.ownerId === phase.phaseId &&
+            item.criterionId === criterion.criterionId && item.attempt === 0
+          );
+          return evidence?.result === "passed" && evidence.trusted === true;
+        });
+        if (requiredTasksComplete && noActiveOrPendingTasks && requiredCriteriaPassed) {
+          const complete = make("button", "ghost-button", "Submit phase for milestone review");
+          complete.type = "button";
+          complete.disabled = busy;
+          complete.addEventListener("click", () => void transitionPhase(phase.phaseId, "complete"));
+          card.append(complete);
+        } else if (requiredPhaseCriteria.length > 0) {
+          card.append(make("p", "project-task-meta", "Phase completion is waiting for trusted verification of its required phase-level criteria."));
+        }
+      }
+      if (phaseState?.status === "pending" && project.status === "running" && executionEnabled && phase.dependsOnPhaseIds.length > 0) {
+        const dependenciesAccepted = phase.dependsOnPhaseIds.every((dependencyId) => {
+          const dependencyState = project.phases.find((item) => item.phaseId === dependencyId);
+          const dependencyReview = (project.milestoneReviews ?? []).filter((item) => item.phaseId === dependencyId).at(-1);
+          return dependencyState?.status === "completed" && dependencyReview?.decision === "accept";
+        });
+        if (dependenciesAccepted) {
+          const start = make("button", "ghost-button", "Start next phase");
+          start.type = "button";
+          start.disabled = busy;
+          start.addEventListener("click", () => void transitionPhase(phase.phaseId, "start"));
+          card.append(start);
+        }
+      }
       if (latestReview) {
         card.append(make("h4", "", "Milestone review"));
         card.append(make("p", "project-task-meta", `${latestReview.decision.replaceAll("_", " ")} · ${latestReview.reviewerUserId} · ${latestReview.recordedAt}`));
