@@ -42,3 +42,14 @@
 ## Next gate
 
 Do not start the full Council run yet. First improve Anthropic's bounded error diagnostics and decide whether to wait for the OpenRouter free-model daily allowance to reset. A full Council run should remain a separate, explicitly approved test because it can consume additional provider quota and depends on the Judge path.
+
+
+## Anthropic diagnostic follow-up
+
+A follow-up single-request diagnostic was run after improving Anthropic error reporting. It returned HTTP 400 with provider error type `invalid_request_error` and message: `Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.` Request ID: `req_011CicXeERLJ1e1AKFCawCmS`.
+
+This establishes that the original Anthropic failure was an account credit-balance restriction, not evidence that the configured model ID was invalid. No credits were purchased and no billing settings were changed.
+
+The Anthropic adapter now includes bounded provider error type/message and request ID in failures, without exposing credentials. Regression coverage was added to `liveTimeout.test.ts`; build passed and all six focused tests passed.
+
+**Updated interpretation:** OpenAI and Groq smoke requests succeeded. Anthropic was blocked by insufficient API credit balance. OpenRouter Judge was blocked by its free-model daily limit. A full Council run remains blocked by the Judge quota and should not be attempted until that dependency is available.

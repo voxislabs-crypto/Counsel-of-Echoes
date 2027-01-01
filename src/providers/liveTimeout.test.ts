@@ -127,3 +127,31 @@ function hangingFetch(): typeof fetch {
     signal.addEventListener("abort", fail, { once: true });
   })) as typeof fetch;
 }
+
+test("Anthropic HTTP errors preserve bounded provider diagnostics without exposing credentials", async () => {
+  const provider = new LiveProvider({
+    kind: "anthropic",
+    apiKey: "sk-secret-test",
+    modelName: "claude-invalid-test",
+    agentId: "claude",
+    fetchImpl: async () => new Response(JSON.stringify({
+      type: "error",
+      error: {
+        type: "invalid_request_error",
+        message: "model: claude-invalid-test is not available"
+      }
+    }), {
+      status: 400,
+      headers: { "request-id": "req_test_123", "Content-Type": "application/json" }
+    })
+  });
+  await assert.rejects(provider.respond("reply"), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /anthropic request failed with 400/);
+    assert.match(error.message, /invalid_request_error/);
+    assert.match(error.message, /claude-invalid-test is not available/);
+    assert.match(error.message, /request-id=req_test_123/);
+    assert.doesNotMatch(error.message, /sk-secret-test/);
+    return true;
+  });
+});

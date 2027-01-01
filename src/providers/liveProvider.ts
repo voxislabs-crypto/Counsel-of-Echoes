@@ -420,7 +420,20 @@ export class LiveProvider implements CouncilProvider {
     }, signal);
 
     if (!response.ok) {
-      throw new Error(`anthropic request failed with ${response.status}`);
+      const errorText = await response.text().catch(() => "");
+      let detail = "";
+      try {
+        const payload = JSON.parse(errorText) as { type?: string; error?: { type?: string; message?: string } };
+        const providerError = payload.error;
+        const errorType = providerError?.type ?? payload.type;
+        const message = providerError?.message;
+        if (errorType || message) detail = `: ${[errorType, message].filter(Boolean).join(" : ").slice(0, 500)}`;
+      } catch {
+        detail = errorText ? `: ${errorText.slice(0, 300)}` : "";
+      }
+      const requestId = response.headers.get("request-id") ?? response.headers.get("x-request-id");
+      const requestDetail = requestId ? ` (request-id=${requestId.slice(0, 120)})` : "";
+      throw new Error(`anthropic request failed with ${response.status}${detail}${requestDetail}`);
     }
 
     const body = await response.json() as {
