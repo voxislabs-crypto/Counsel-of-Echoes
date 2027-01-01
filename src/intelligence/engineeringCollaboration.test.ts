@@ -109,6 +109,7 @@ test("three seats independently review the same immutable snapshot and persist a
     });
     assert.equal(prompts.length, 8);
     assert.ok(prompts.every((prompt) => prompt.includes("FILE: src/scheduler.ts")));
+    assert.ok(prompts.every((prompt) => prompt.includes("confidence") && prompt.includes("0.0 to 1.0 inclusive")));
     assert.equal(result.contributions.length, 3);
     assert.equal(result.findings.length, 3);
     assert.equal(result.challenges.length, 3);

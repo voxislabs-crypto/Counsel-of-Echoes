@@ -564,6 +564,7 @@ function buildPatchPrompt(scope: EngineeringScopeContract, snapshotId: string, m
 function buildCrossReviewPrompt(scope: EngineeringScopeContract, patch: CandidatePatch): string {
   return ["Independently cross-review this exact immutable candidate patch. Do not modify it or claim tests were run.",
     "Return JSON { patchHash, findingIds, acceptedCorrections, unresolvedConcerns, confidence, reviewStatus }.",
+    "The confidence field must be a decimal number from 0.0 to 1.0 inclusive; never use percentages or values above 1.",
     "Review correctness, completeness, regressions, security, scope, and whether objections were addressed.",
     "Objective: " + scope.objective, "Candidate patch: " + JSON.stringify(patch)].join("\n\n");
 }
@@ -579,6 +580,7 @@ function buildIndependentReviewPrompt(
     "The artifact contents below are the complete shared immutable snapshot. Review only these artifacts.",
     "Stay focused on the approved objective. Record adjacent concerns only when materially relevant.",
     "Return only valid JSON matching this shape:",
+    "Every confidence field must be a decimal number from 0.0 to 1.0 inclusive; never use percentages or values above 1.",
     JSON.stringify({ position: "summary", rationale: "reasoning", assumptions: ["assumption"], risks: ["risk"], confidence: 0.0, findings: [{ relationship: "objective_related|adjacent|independent", category: "correctness|security|reliability|performance|maintainability|architecture|testing|documentation|usability|other", severity: "critical|high|medium|low|informational", summary: "finding", rationale: "why", confidence: 0.0, path: "repo/relative/path or null", startLine: 1, endLine: 1, symbol: "symbol or null", suggestedAction: "next step", hypothesisOnly: false }] }),
     `Approved objective: ${scope.objective}`,
     `Seat: ${disposition.seatId}`,
@@ -597,6 +599,7 @@ function buildChallengePrompt(scope: EngineeringScopeContract, seatId: string, p
     "Conduct an adversarial peer review. Challenge only material weaknesses; do not manufacture disagreement.",
     "Each challenge must target a peer contribution and finding IDs belonging to it. Do not claim code was executed or tested.",
     "Return JSON: { challenges: [{ targetContributionId, targetFindingIds, category, objection, rationale, requestedEvidenceOrCorrection, severity, confidence }] }.",
+    "Every confidence field must be a decimal number from 0.0 to 1.0 inclusive; never use percentages or values above 1.",
     "Use an empty challenges array when peer work withstands review.",
     "Objective: " + scope.objective,
     "Your seat: " + seatId,
@@ -612,6 +615,7 @@ function buildRebuttalPrompt(scope: EngineeringScopeContract, seatId: string, ch
     "Respond to every challenge against your own findings. Accept valid corrections, partially accept mixed objections, reject only with evidence, or mark unresolved when evidence is insufficient.",
     "Do not invent evidence or claim tests were run.",
     "Return JSON: { rebuttals: [{ challengeId, response, disposition, evidenceRefs }] }.",
+    "If you mention confidence, use a decimal number from 0.0 to 1.0 inclusive; never use percentages or values above 1.",
     "Objective: " + scope.objective,
     "Your seat: " + seatId,
     "Your findings:", JSON.stringify(targeted),
