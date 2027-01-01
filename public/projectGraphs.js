@@ -6,6 +6,7 @@ export function mountProjectGraphs() {
   const objective = document.querySelector("#project-graph-objective");
   const plannerSeat = document.querySelector("#project-graph-planner");
   const status = document.querySelector("#project-graph-status");
+  const executionStatus = document.querySelector("#project-execution-status");
   const result = document.querySelector("#project-graph-result");
   const approveButton = document.querySelector("#project-graph-approve");
   const loadForm = document.querySelector("#project-graph-load-form");
@@ -16,6 +17,26 @@ export function mountProjectGraphs() {
   let busy = false;
 
   if (!view || !form || !objective || !plannerSeat || !status || !result || !approveButton) return { refresh: () => {} };
+
+  void refreshExecutionStatus();
+
+  async function refreshExecutionStatus() {
+    if (!executionStatus) return;
+    try {
+      const response = await fetch("/api/project-execution/status", { cache: "no-store" });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message ?? "Execution policy status is unavailable.");
+      if (!body.available) {
+        executionStatus.textContent = "Project execution runtime unavailable. Proposals can still be reviewed and stored.";
+      } else if (!body.enabled) {
+        executionStatus.textContent = `Execution disabled by host policy (${body.policyId} v${body.policyVersion}). Approved projects are not dispatched; no worker tasks will run.`;
+      } else {
+        executionStatus.textContent = `Execution policy ${body.policyId} v${body.policyVersion} is enabled. Dispatch still requires an approved running project and an authenticated request.`;
+      }
+    } catch (error) {
+      executionStatus.textContent = error instanceof Error ? error.message : "Execution policy status is unavailable.";
+    }
+  }
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();

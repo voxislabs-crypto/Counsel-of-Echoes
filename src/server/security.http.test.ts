@@ -187,6 +187,11 @@ test("project dispatch HTTP route returns 409 with disabled policy before any ta
     return executionRuntime;
   });
   assert.equal(executionRuntime?.policy.enabled, false);
+  const executionStatus = await request(harness, "/api/project-execution/status");
+  assert.equal(executionStatus.status, 200);
+  assert.equal(executionStatus.body.available, true);
+  assert.equal(executionStatus.body.enabled, false);
+  assert.equal(executionStatus.body.policyId, "coe_project_autonomy_default");
   const session = await request(harness, "/api/auth/session");
   const cookie = session.setCookie?.split(";")[0];
   const csrfToken = String(session.body.csrfToken ?? "");

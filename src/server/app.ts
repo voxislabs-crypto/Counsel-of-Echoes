@@ -832,6 +832,17 @@ export function createApp({
     }
   });
 
+  app.get("/api/project-execution/status", (_request, response) => {
+    const runtime = projectExecutionRuntime;
+    response.setHeader("Cache-Control", "no-store");
+    response.json({
+      available: Boolean(runtime?.dispatcher),
+      enabled: runtime?.policy.enabled === true,
+      policyId: runtime?.policy.policyId ?? null,
+      policyVersion: runtime?.policy.version ?? null
+    });
+  });
+
   app.post("/api/project-graphs/:runId/:projectId/dispatch", async (request, response) => {
     const identity = sessionAuthority.resolve(readCookie(request.headers.cookie, "coe_session"));
     if (!identity || !sessionAuthority.verifyCsrf(identity, request.get("x-coe-csrf"))) {
