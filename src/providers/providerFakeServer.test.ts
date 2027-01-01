@@ -270,6 +270,7 @@ test("live synthesis repairs invalid deliberation and records bounded host norma
     winningDisposition: "monitor",
     consensusSummary: "The core defect is supported, with one race caveat."
   };
+  firstSynthesis.finalAnswer = firstSynthesis.finalAnswer.replace(/\n/g, "\\n");
   const server = await listen(async (request, response) => {
     hits += 1;
     const body = JSON.parse(await readBody(request)) as { messages?: Array<{ role?: string; content?: string }> };
@@ -297,6 +298,8 @@ test("live synthesis repairs invalid deliberation and records bounded host norma
     assert.deepEqual(synthesis.supportingClaims[0], { statement: "Timeout does not abort underlying work.", sourceAgents: ["gpt"], supportCount: 1, challengeCount: 1, confidence: 0.9 });
     assert.equal(synthesis.confidenceBand, "low");
     assert.equal(synthesis.finalAnswer.includes("Provisional:"), true);
+    assert.equal(synthesis.finalAnswer.split("\n").length, 4);
+    assert.equal(traces[0].normalizations.some((note) => note.field === "finalAnswer" && note.action.includes("escaped newline")), true);
     assert.equal(synthesis.disagreements.some((item) => item.includes("gpt:c1 is challenged by claude")), true);
     assert.equal(synthesis.uncertainties.some((item) => item.includes("gpt:c1 has evidence status unchecked")), true);
     assert.equal(synthesis.nextActions[0].includes("Verify each unchecked"), true);

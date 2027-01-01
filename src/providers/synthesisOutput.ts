@@ -54,6 +54,13 @@ export async function recoverSynthesis(
         notes.push({ field: "resolutionTrace", action: "replaced model-provided trace with the host-computed authoritative trace" });
       }
       const record: Record<string, unknown> = { ...source, resolutionTrace: context.resolutionTrace };
+      if (typeof record.finalAnswer === "string") {
+        const normalizedFinalAnswer = record.finalAnswer.replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n").replace(/\\r/g, "\n");
+        if (normalizedFinalAnswer !== record.finalAnswer) {
+          record.finalAnswer = normalizedFinalAnswer;
+          notes.push({ field: "finalAnswer", action: "converted escaped newline sequences into actual line breaks before applying host evidence caveats" });
+        }
+      }
       const acceptedTrace = context.resolutionTrace.filter((item) => item.disposition === "accepted");
       const monitorTrace = context.resolutionTrace.filter((item) => item.disposition === "monitor");
       const selectedTrace = (acceptedTrace.length > 0 ? acceptedTrace : monitorTrace).slice(0, 6);
