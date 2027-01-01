@@ -623,6 +623,7 @@ export function mountProjectGraphs() {
     form.querySelector("button[type=submit]").disabled = value;
     if (loadForm) loadForm.querySelector("button[type=submit]").disabled = value;
     approveButton.disabled = value || !current || current.status !== "proposed" || !current.proposalProvenance?.draftHash;
+    result.querySelectorAll("button").forEach((button) => { button.disabled = value; });
     syncLifecycleControls();
     if (message) setStatus(message, false);
   }

@@ -940,7 +940,7 @@ export function createApp({
         phaseId: request.params.phaseId,
         startedAt: new Date().toISOString(),
         expectedVersion: expectedGraphVersion,
-        actionId: "project-phase-start:" + state.projectId + ":" + request.params.phaseId + ":v" + expectedGraphVersion + ":session:" + identity.sessionId
+        actionId: "project-phase-start-" + createHash("sha256").update([state.projectId, request.params.phaseId, String(expectedGraphVersion), identity.sessionId].join("\\0")).digest("hex")
       });
       response.status(200).json({ project: updated });
     } catch (error) {
@@ -1131,7 +1131,7 @@ export function createApp({
         evidenceRefs,
         completedAt: new Date().toISOString(),
         expectedVersion: expectedGraphVersion,
-        actionId: "project-phase-complete:" + state.projectId + ":" + phase.phaseId + ":v" + expectedGraphVersion + ":session:" + identity.sessionId
+        actionId: "project-phase-complete-" + createHash("sha256").update([state.projectId, phase.phaseId, String(expectedGraphVersion), identity.sessionId].join("\\0")).digest("hex")
       });
       response.status(200).json({ project: updated });
     } catch (error) {

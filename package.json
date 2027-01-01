@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc -p tsconfig.json",
+    "test:ui": "npm run build && node scripts/project-ui-acceptance.mjs",
     "start": "node dist/index.js",
     "eval": "tsx src/evals/cli.ts",
     "eval:mock": "tsx src/evals/cli.ts --mode mock",
