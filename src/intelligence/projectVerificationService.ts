@@ -12,6 +12,7 @@ export type ProjectCriterionVerifier = Readonly<{
     method: string;
     artifact: Uint8Array;
     artifactSha256: string;
+    workerProviderId?: string;
   }>): Promise<Readonly<{ result: "passed" | "failed" | "blocked"; note: string }>>;
 }>;
 
@@ -41,6 +42,7 @@ export class ProjectVerificationService {
     contractId: string;
     artifactRef: string;
     actionId?: string;
+    workerProviderId?: string;
   }>) {
     const state = await this.graphs.read(input.runId, input.projectId);
     if (!state) throw new Error("Unknown project graph.");
@@ -77,7 +79,8 @@ export class ProjectVerificationService {
       description: criterion.description,
       method: criterion.verificationMethod,
       artifact: bytes,
-      artifactSha256
+      artifactSha256,
+      workerProviderId: input.workerProviderId
     });
     if (!verdict.note.trim()) throw new Error("Verifier must provide an auditable result note.");
     return this.graphs.recordTrustedVerification({

@@ -302,6 +302,13 @@ export const collaborationEventPayloadSchemas = {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ["comment"], message: "Reject and request_changes decisions require a review comment." });
     }
   }),
+  "collaboration.project.worker.receipt.recorded": z.object({
+    schemaVersion: z.literal(1), projectId: id, taskId: id, dispatchId: id, workerId: shortText,
+    attempt: z.number().int().positive().max(10), state: z.enum(["provider_started","artifacts_persisted","verification_passed","completed","failed"]),
+    providerId: z.enum(["gpt","claude","grok"]).nullable(),
+    artifacts: z.array(z.object({contractId: shortText,artifactRef: shortText,sha256:z.string().regex(/^[a-f0-9]{64}$/i)}).strict()).max(30),
+    reason: z.string().trim().max(2000).nullable(), recordedAt: z.string().datetime()
+  }).strict(),
   "collaboration.project.autonomy.decision.recorded": z.object({
     schemaVersion: z.literal(1),
     projectId: id,

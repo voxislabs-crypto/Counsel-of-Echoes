@@ -60,6 +60,7 @@ test("verification service reads scoped artifact bytes and records verifier-comp
     criterionId: "criterion_research_a",
     contractId: "research_a",
     artifactRef: "coe-artifact:scope:digest",
+    workerProviderId: "gpt",
     actionId: "verify_action_01"
   });
 
@@ -71,6 +72,7 @@ test("verification service reads scoped artifact bytes and records verifier-comp
     contractId: "research_a"
   });
   assert.equal((verifierInput as { artifactSha256: string }).artifactSha256, digest);
+  assert.equal((verifierInput as { workerProviderId: string }).workerProviderId, "gpt");
   assert.equal((recorded as { evidenceSha256: string }).evidenceSha256, digest);
   assert.equal((recorded as { verifier: string }).verifier, "verifier-service@rules-engine:1.0.0");
 });

@@ -20,6 +20,9 @@ import { ProviderRegistry } from "../providers/registry.js";
 import { SeatBindingStore } from "../providers/seatBindings.js";
 import { RunStore } from "../store/runStore.js";
 import { RunStoreBlackboardAdapter } from "../intelligence/collaborationBlackboard.js";
+import { createProjectExecutionRuntime } from "../intelligence/projectExecutionRuntime.js";
+import { projectAutonomyPolicySchema } from "../intelligence/projectAutonomyPolicy.js";
+import { projectExecutionGraphSchema } from "../intelligence/projectExecutionGraphContracts.js";
 import { createApp } from "./app.js";
 import { attachCouncilWebSocket } from "./websocket.js";
 
@@ -70,6 +73,133 @@ class StructuredGraphPlanner extends MockProvider {
     });
   }
 }
+test("project dispatch route requires an authenticated session before checking runtime state", async (context) => {
+  const harness = await createHarness(context);
+  const response = await request(harness, "/api/project-graphs/run_fixture/project_fixture/dispatch", {
+    method: "POST",
+    body: { expectedGraphVersion: 1, leaseDurationMs: 60_000 }
+  });
+  assert.equal(response.status, 401);
+  assert.match(String(response.body.message), /valid local session/);
+});
+
+
+test("project dispatch HTTP route executes an enabled controlled runtime with session-bound CSRF", async (context) => {
+  const providerCalls: string[] = [];
+  let executionRuntime: ReturnType<typeof createProjectExecutionRuntime> | undefined;
+  const harness = await createHarness(context, {}, undefined, (blackboard) => {
+    const policy = projectAutonomyPolicySchema.parse({
+      schemaVersion: 1, policyId: "http_test_enabled_policy", version: 1,
+      autoApproveCategories: ["research"], requireMilestoneReview: true, enabled: true
+    });
+    executionRuntime = createProjectExecutionRuntime(blackboard, {
+      policy, workerId: "http-test-worker",
+      artifactRoot: path.join(os.tmpdir(), "coe-http-dispatch-artifacts-" + process.pid),
+      providers: (["gpt", "claude", "grok"] as const).map((agentId) => ({
+        agentId,
+        async respond(prompt: string) {
+          providerCalls.push(agentId);
+          return JSON.stringify({ deliverable: "HTTP-dispatched evidence artifact." });
+        }
+      }))
+    });
+    return executionRuntime;
+  });
+  assert.ok(executionRuntime?.dispatcher);
+  const run = harness.store.createRun({
+    question: "Exercise authenticated project dispatch.", context: "",
+    research: false, lens: "general", mode: "mock"
+  });
+  await harness.store.appendEvent(run.runId, {
+    type: "run.started", payload: { question: "Exercise authenticated project dispatch." }
+  });
+  const now = new Date().toISOString();
+  const graph = projectExecutionGraphSchema.parse({
+    schemaVersion: 1, projectId: "project_http_dispatch_01", runId: run.runId,
+    scopeId: "scope_http_dispatch_01",
+    objective: "Produce one integrity-checked artifact over the authenticated dispatch route.",
+    phases: [{
+      phaseId: "phase_http_dispatch_01", title: "Evidence", description: "Produce evidence.",
+      dependsOnPhaseIds: [], taskIds: ["task_http_dispatch_01"],
+      acceptanceCriterionIds: [], required: true
+    }],
+    tasks: [{
+      taskId: "task_http_dispatch_01", phaseId: "phase_http_dispatch_01",
+      title: "Produce evidence", description: "Produce the declared evidence artifact.",
+      category: "research", dependsOnTaskIds: [],
+      requiredCapabilities: ["reasoning", "structured_output"], resources: [],
+      inputArtifactRefs: [],
+      outputContracts: [{ contractId: "deliverable", description: "Evidence artifact", required: true }],
+      acceptanceCriterionIds: ["criterion_http_dispatch_01"], executionTarget: "council",
+      priority: 80, required: true,
+      budgets: { maxAttempts: 1, timeoutMs: 60_000, maxOutputChars: 4000, maxProviderCalls: 1 }
+    }],
+    acceptanceCriteria: [{
+      criterionId: "criterion_http_dispatch_01", ownerKind: "task",
+      ownerId: "task_http_dispatch_01",
+      description: "The artifact is present and matches its recorded digest.",
+      verificationMethod: "artifact_integrity", required: true
+    }],
+    resources: [], maxParallelTasks: 1, constraints: ["No Forge or deployment."],
+    assumptions: ["A single textual artifact is sufficient."], openQuestions: [], createdAt: now
+  });
+  await executionRuntime.graphStore.create(graph);
+  await executionRuntime.graphStore.approve({
+    runId: run.runId, projectId: graph.projectId, approvedBy: "http-test-approver",
+    approvedAt: now, actionId: "http_test_approve_project"
+  });
+  await executionRuntime.graphStore.startProject({
+    runId: run.runId, projectId: graph.projectId, startedAt: now,
+    actionId: "http_test_start_project"
+  });
+  await executionRuntime.graphStore.startPhase({
+    runId: run.runId, projectId: graph.projectId, phaseId: "phase_http_dispatch_01",
+    startedAt: now
+  });
+  const before = await executionRuntime.graphStore.read(run.runId, graph.projectId);
+  assert.ok(before);
+  const session = await request(harness, "/api/auth/session");
+  const cookie = session.setCookie?.split(";")[0];
+  const csrfToken = String(session.body.csrfToken ?? "");
+  assert.ok(cookie);
+  assert.match(csrfToken, /^[a-f0-9]{64}$/);
+  const response = await request(harness, `/api/project-graphs/${run.runId}/${graph.projectId}/dispatch`, {
+    method: "POST", cookie, csrf: csrfToken,
+    body: { expectedGraphVersion: before.version, leaseDurationMs: 30_000 }
+  });
+  assert.equal(response.status, 200, response.raw);
+  assert.equal(providerCalls.length, 1);
+  const after = await executionRuntime.graphStore.read(run.runId, graph.projectId);
+  assert.equal(after?.tasks[0]?.status, "completed");
+  assert.equal((response.body.result as { results: Array<{ status: string }> }).results[0]?.status, "completed");
+});
+
+test("project dispatch HTTP route returns 409 with disabled policy before any task claim or provider call", async (context) => {
+  let providerCalls = 0;
+  let executionRuntime: ReturnType<typeof createProjectExecutionRuntime> | undefined;
+  const harness = await createHarness(context, {}, undefined, (blackboard) => {
+    executionRuntime = createProjectExecutionRuntime(blackboard, {
+      artifactRoot: path.join(os.tmpdir(), "coe-http-disabled-artifacts-" + process.pid),
+      providers: (["gpt", "claude", "grok"] as const).map((agentId) => ({
+        agentId, async respond() { providerCalls += 1; return "{}"; }
+      }))
+    });
+    return executionRuntime;
+  });
+  assert.equal(executionRuntime?.policy.enabled, false);
+  const session = await request(harness, "/api/auth/session");
+  const cookie = session.setCookie?.split(";")[0];
+  const csrfToken = String(session.body.csrfToken ?? "");
+  assert.ok(cookie);
+  const response = await request(harness, "/api/project-graphs/run_disabled_123/project_disabled_123/dispatch", {
+    method: "POST", cookie, csrf: csrfToken,
+    body: { expectedGraphVersion: 1, leaseDurationMs: 30_000 }
+  });
+  assert.equal(response.status, 409);
+  assert.match(String(response.body.message), /disabled by the host autonomy policy/);
+  assert.equal(providerCalls, 0);
+});
+
 test("Voxis session lifecycle ingress requires a bearer token and appends idempotently", async (context) => {
   const harness = await createHarness(context);
   const previous = process.env.COE_VOXIS_SESSION_EVENTS_TOKEN;
@@ -898,6 +1028,7 @@ async function createHarness(
   context: TestContext,
   configOverrides: Partial<ReturnType<typeof readRuntimeConfig>> = {},
   providerSource?: () => CouncilProvider[],
+  projectExecutionRuntimeFactory?: (blackboard: RunStoreBlackboardAdapter, store: RunStore) => ReturnType<typeof createProjectExecutionRuntime>,
 ) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "coe-security-http-"));
   const providerRequests: Array<{
@@ -936,6 +1067,7 @@ async function createHarness(
   );
   await conversationStore.initialize();
   const blackboard = new RunStoreBlackboardAdapter(store);
+  const projectExecutionRuntime = projectExecutionRuntimeFactory?.(blackboard, store);
   const conversations = new ConversationService(
     conversationStore,
     council,
@@ -970,6 +1102,7 @@ async function createHarness(
       seatBindings,
       blackboard,
       sessionBlackboard: blackboard,
+      projectExecutionRuntime,
     }),
   );
   attachCouncilWebSocket(server, store);

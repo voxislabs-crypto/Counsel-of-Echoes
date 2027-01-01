@@ -26,6 +26,7 @@ export type ProjectSchedulerRecoveryResult = {
   exhaustedExpiredTaskIds: string[];
   dispatchCandidates: ProjectTaskDispatchCandidate[];
   authorizationRequiredTaskIds: string[];
+  reviewRequiredTaskIds: string[];
 };
 
 /**
@@ -63,6 +64,7 @@ export class ProjectExecutionScheduler {
     const recoveredExpiredTaskIds: string[] = [];
     const exhaustedExpiredTaskIds: string[] = [];
     const authorizationRequiredTaskIds = new Set<string>();
+    const reviewRequiredTaskIds = new Set<string>();
     let state = await this.requireState(input.runId, input.projectId);
     const snapshot = getProjectScheduleSnapshot(state, input.now);
 
@@ -108,6 +110,13 @@ export class ProjectExecutionScheduler {
         // outside this scheduler's authority, regardless of policy outcome.
         if (candidate.executionTarget !== "council") {
           authorizationRequiredTaskIds.add(candidate.taskId);
+          continue;
+        }
+        const requiredCriteria = state.graph.acceptanceCriteria.filter((criterion) =>
+          criterion.ownerKind === "task" && criterion.ownerId === candidate.taskId && criterion.required
+        );
+        if (requiredCriteria.some((criterion) => criterion.verificationMethod === "human_review" || criterion.verificationMethod === "manual_check")) {
+          reviewRequiredTaskIds.add(candidate.taskId);
           continue;
         }
         const runtime = state.tasks.find((task) => task.taskId === candidate.taskId);
@@ -173,7 +182,15 @@ export class ProjectExecutionScheduler {
       for (const runtime of state.tasks) {
         const definition = definitions.get(runtime.taskId);
         if (!definition || definition.executionTarget !== "council" ||
-            runtime.status !== "running" || !runtime.workerId || !runtime.leaseExpiresAt) continue;
+            (runtime.status !== "running" && runtime.status !== "verifying") ||
+            !runtime.workerId || !runtime.leaseExpiresAt) continue;
+        const requiredCriteria = state.graph.acceptanceCriteria.filter((criterion) =>
+          criterion.ownerKind === "task" && criterion.ownerId === runtime.taskId && criterion.required
+        );
+        if (requiredCriteria.some((criterion) => criterion.verificationMethod === "human_review" || criterion.verificationMethod === "manual_check")) {
+          reviewRequiredTaskIds.add(runtime.taskId);
+          continue;
+        }
         if (!this.autonomyPolicy.enabled) {
           authorizationRequiredTaskIds.add(runtime.taskId);
           continue;
@@ -215,7 +232,8 @@ export class ProjectExecutionScheduler {
       recoveredExpiredTaskIds,
       exhaustedExpiredTaskIds,
       dispatchCandidates,
-      authorizationRequiredTaskIds: [...authorizationRequiredTaskIds].sort()
+      authorizationRequiredTaskIds: [...authorizationRequiredTaskIds].sort(),
+      reviewRequiredTaskIds: [...reviewRequiredTaskIds].sort()
     };
   }
 

@@ -1,5 +1,6 @@
 import "dotenv/config";
 import http from "node:http";
+import path from "node:path";
 import { readRuntimeConfig } from "./providers/index.js";
 import { RunStore } from "./store/runStore.js";
 import { CouncilService } from "./core/council.js";
@@ -46,7 +47,19 @@ async function main() {
     }
   }
   const blackboard = new RunStoreBlackboardAdapter(store);
-  const projectExecutionRuntime = createProjectExecutionRuntime(blackboard);
+  const projectWorkerProviders = (["gpt", "claude", "grok"] as const).map((agentId) => ({
+    agentId,
+    respond: (prompt: string, signal?: AbortSignal) => {
+      const provider = council.createCollaborationProviders().find((candidate) => candidate.agentId === agentId);
+      if (!provider) throw new Error("Configured Council provider seat is unavailable: " + agentId);
+      return provider.respond(prompt, signal);
+    }
+  }));
+  const projectExecutionRuntime = createProjectExecutionRuntime(blackboard, {
+    providers: projectWorkerProviders,
+    artifactRoot: path.resolve(process.cwd(), "data", "project-artifacts"),
+    workerId: "coe-council-worker"
+  });
   const conversations = new ConversationService(
     conversationStore,
     council,

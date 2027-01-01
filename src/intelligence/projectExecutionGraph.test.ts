@@ -857,6 +857,26 @@ test("scheduler fails closed when policy is disabled and records the authorizati
   });
 });
 
+test("scheduler reports task-level human review requirements separately", async () => {
+  await withGraph(async (graphStore, runId, graph, artifacts, ledger, policy) => {
+    const guardedGraph = projectExecutionGraphSchema.parse({
+      ...graph,
+      acceptanceCriteria: graph.acceptanceCriteria.map((criterion) => criterion.criterionId === "criterion_research_a"
+        ? { ...criterion, verificationMethod: "human_review" }
+        : criterion)
+    });
+    await graphStore.create(guardedGraph);
+    await approveAndStartProject(graphStore, runId, guardedGraph.projectId);
+    await graphStore.startPhase({ runId, projectId: guardedGraph.projectId, phaseId: "phase_research_01", startedAt: at });
+    const result = await new ProjectExecutionScheduler(graphStore, ledger, policy).recoverAndClaim({
+      runId, projectId: guardedGraph.projectId, workerId: "scheduler-worker", now: at, leaseDurationMs: 1000
+    });
+    assert.deepEqual(result.reviewRequiredTaskIds, ["task_research_a"]);
+    assert.deepEqual(result.dispatchCandidates.map((item) => item.taskId), ["task_research_b"]);
+    assert.deepEqual(result.authorizationRequiredTaskIds, []);
+  });
+});
+
 test("replayed running tasks are not dispatched under a different policy version", async () => {
   await withGraph(async (graphStore, runId, graph, artifacts, ledger, policy) => {
     await graphStore.create(graph);

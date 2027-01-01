@@ -1,8 +1,16 @@
 import type { CollaborationBlackboard } from "./collaborationFabricContracts.js";
+import type { CouncilProvider } from "../providers/types.js";
 import { ProjectAutonomyLedger } from "./projectAutonomyLedger.js";
-import { projectAutonomyPolicySchema } from "./projectAutonomyPolicy.js";
+import { projectAutonomyPolicySchema, type ProjectAutonomyPolicy } from "./projectAutonomyPolicy.js";
 import { ProjectExecutionGraphStore } from "./projectExecutionGraph.js";
 import { ProjectExecutionScheduler } from "./projectExecutionScheduler.js";
+import { ProjectWorkerReceiptStore } from "./projectWorkerReceipts.js";
+import { ProjectArtifactStore } from "./projectArtifactStore.js";
+import { ProjectTaskCompletionService } from "./projectTaskCompletionService.js";
+import { ProjectVerificationService } from "./projectVerificationService.js";
+import { ProjectCouncilCriterionVerifier } from "./projectCouncilCriterionVerifier.js";
+import { ProjectCouncilWorker } from "./projectCouncilWorker.js";
+import { ProjectCouncilDispatcher } from "./projectCouncilDispatcher.js";
 
 /**
  * Host-owned baseline. It remains disabled until task-category classification
@@ -18,12 +26,47 @@ export const DEFAULT_PROJECT_AUTONOMY_POLICY = projectAutonomyPolicySchema.parse
   enabled: false
 });
 
-export function createProjectExecutionRuntime(blackboard: CollaborationBlackboard) {
-  const graphStore = new ProjectExecutionGraphStore(blackboard);
+export type ProjectExecutionRuntimeOptions = Readonly<{
+  providers: readonly Pick<CouncilProvider, "agentId" | "respond">[];
+  artifactRoot: string;
+  workerId?: string;
+  /** Test/host injection only; production composition omits this and remains fail-closed. */
+  policy?: ProjectAutonomyPolicy;
+}>;
+
+export function createProjectExecutionRuntime(
+  blackboard: CollaborationBlackboard,
+  options?: ProjectExecutionRuntimeOptions
+) {
   const autonomyLedger = new ProjectAutonomyLedger(blackboard);
-  const policy = projectAutonomyPolicySchema.parse(DEFAULT_PROJECT_AUTONOMY_POLICY);
+  const policy = projectAutonomyPolicySchema.parse(options?.policy ?? DEFAULT_PROJECT_AUTONOMY_POLICY);
+  const workerReceipts = new ProjectWorkerReceiptStore(blackboard);
+  const artifacts = options ? new ProjectArtifactStore(options.artifactRoot) : undefined;
+  const graphStore = new ProjectExecutionGraphStore(blackboard, artifacts);
   const scheduler = new ProjectExecutionScheduler(graphStore, autonomyLedger, policy);
-  return { graphStore, autonomyLedger, policy, scheduler };
+
+  const completion = artifacts ? new ProjectTaskCompletionService(graphStore, artifacts) : undefined;
+  const verifier = options && artifacts
+    ? new ProjectVerificationService(graphStore, artifacts, new ProjectCouncilCriterionVerifier(options.providers))
+    : undefined;
+  const workerId = options?.workerId ?? "coe-council-worker";
+  const worker = options && artifacts && completion && verifier
+    ? new ProjectCouncilWorker(graphStore, autonomyLedger, policy, artifacts, verifier, completion, {
+        providers: options.providers,
+        workerId,
+        receipts: workerReceipts
+      })
+    : undefined;
+  const dispatcher = worker ? new ProjectCouncilDispatcher(scheduler, worker) : undefined;
+
+  return {
+    graphStore, autonomyLedger, policy, scheduler, workerReceipts, workerId,
+    ...(artifacts ? { artifacts } : {}),
+    ...(completion ? { completion } : {}),
+    ...(verifier ? { verifier } : {}),
+    ...(worker ? { worker } : {}),
+    ...(dispatcher ? { dispatcher } : {})
+  };
 }
 
 export type ProjectExecutionRuntime = ReturnType<typeof createProjectExecutionRuntime>;

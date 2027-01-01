@@ -832,6 +832,56 @@ export function createApp({
     }
   });
 
+  app.post("/api/project-graphs/:runId/:projectId/dispatch", async (request, response) => {
+    const identity = sessionAuthority.resolve(readCookie(request.headers.cookie, "coe_session"));
+    if (!identity || !sessionAuthority.verifyCsrf(identity, request.get("x-coe-csrf"))) {
+      response.status(401).json({ message: "A valid local session and session-bound CSRF token are required." });
+      return;
+    }
+    if (!(blackboard instanceof RunStoreBlackboardAdapter) || !projectExecutionRuntime?.dispatcher) {
+      response.status(503).json({ message: "Project Council dispatch runtime is unavailable." });
+      return;
+    }
+    if (!projectExecutionRuntime.policy.enabled) {
+      response.status(409).json({ message: "Project Council dispatch is disabled by the host autonomy policy. No tasks were claimed or executed." });
+      return;
+    }
+    const expectedGraphVersion = request.body?.expectedGraphVersion;
+    const leaseDurationMs = request.body?.leaseDurationMs ?? 60_000;
+    if (!Number.isInteger(expectedGraphVersion) || expectedGraphVersion < 1 ||
+        !Number.isInteger(leaseDurationMs) || leaseDurationMs < 1000 || leaseDurationMs > 86_400_000) {
+      response.status(400).json({ message: "A positive expectedGraphVersion and leaseDurationMs between 1000 and 86400000 are required." });
+      return;
+    }
+    try {
+      const state = await projectExecutionRuntime.graphStore.read(request.params.runId, request.params.projectId);
+      if (!state) {
+        response.status(404).json({ message: "Project graph not found." });
+        return;
+      }
+      if (state.version !== expectedGraphVersion) {
+        response.status(409).json({ message: "Project graph changed; refresh before dispatch.", currentVersion: state.version });
+        return;
+      }
+      if (state.status !== "running") {
+        response.status(409).json({ message: "Only an approved and running project can be dispatched." });
+        return;
+      }
+      const result = await projectExecutionRuntime.dispatcher.dispatch({
+        runId: state.runId,
+        projectId: state.projectId,
+        workerId: projectExecutionRuntime.workerId,
+        now: new Date().toISOString(),
+        leaseDurationMs
+      });
+      response.status(200).json({ result });
+    } catch (error) {
+      const message = errorMessage(error, "Project Council dispatch failed.");
+      const status = message.startsWith("Unknown run:") || message.startsWith("Unknown project graph:") ? 404 : 409;
+      response.status(status).json({ message });
+    }
+  });
+
   app.post("/api/project-graphs/:runId/:projectId/milestones/:phaseId/reviews", async (request, response) => {
     const identity = sessionAuthority.resolve(readCookie(request.headers.cookie, "coe_session"));
     if (!identity || !sessionAuthority.verifyCsrf(identity, request.get("x-coe-csrf"))) {
