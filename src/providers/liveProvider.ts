@@ -360,13 +360,32 @@ export class LiveProvider implements CouncilProvider {
       throw new Error(`${this.config.kind} request failed with ${response.status}${detail}`);
     }
 
-    const body = await response.json() as {
+    let body = await response.json() as {
       choices?: Array<{ message?: { content?: string } }>;
     };
-    const content = body.choices?.[0]?.message?.content;
+    let content = body.choices?.[0]?.message?.content;
+
+    // Groq can occasionally return HTTP 200 with no message content. Retry
+    // once without JSON mode; the prompt contract and parser still validate it.
+    if (!content && this.config.kind === "groq") {
+      const { response_format: _responseFormat, ...promptConstrainedBody } = requestBody;
+      const retryResponse = await this.fetchJson(endpoint, {
+        ...requestInit,
+        body: JSON.stringify(promptConstrainedBody)
+      }, signal);
+      if (!retryResponse.ok) {
+        const retryError = await retryResponse.text().catch(() => "");
+        throw new Error(`groq empty-response retry failed with ${retryResponse.status}${retryError ? `: ${retryError.slice(0, 300)}` : ""}`);
+      }
+      body = await retryResponse.json() as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      content = body.choices?.[0]?.message?.content;
+    }
 
     if (!content) {
-      throw new Error(`${this.config.kind} returned an empty response`);
+      const retryNote = this.config.kind === "groq" ? " after one bounded retry" : "";
+      throw new Error(`${this.config.kind} returned an empty response${retryNote}`);
     }
 
     return content;
