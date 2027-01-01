@@ -177,7 +177,7 @@ test("live synthesis repairs missing fields and restores the host resolution tra
   }];
   const firstSynthesis = {
     finalAnswer: "Viewpoints: two seats agree.\\nAgreement Check: disagreement.\\nVote: monitor.\\nFinal Decision: monitor.",
-    supportingClaims: [{ statement: "Timeout does not abort work.", sourceAgents: ["gpt"], supportCount: 1, challengeCount: 0, confidence: 0.9 }],
+    supportingClaims: Array.from({ length: 7 }, (_, index) => ({ statement: "Timeout finding " + index, sourceAgents: ["gpt"], supportCount: 1, challengeCount: 0, confidence: 0.9 })),
     disagreements: ["Whether cancellation can win a completion race."],
     uncertainties: ["Handler cooperation is not guaranteed."],
     confidenceBand: "medium",
@@ -220,10 +220,12 @@ test("live synthesis repairs missing fields and restores the host resolution tra
     assert.equal(hits, 2);
     assert.equal(synthesis.decisionRationale.summary.includes("timeout path"), true);
     assert.deepEqual(synthesis.resolutionTrace, resolutionTrace);
+    assert.equal(synthesis.supportingClaims.length, 6);
     assert.equal(traces.length, 1);
     assert.equal(traces[0].stage, "synthesis");
     assert.equal(traces[0].result, "accepted");
     assert.equal(traces[0].normalizations.some((note) => note.field === "resolutionTrace"), true);
+    assert.equal(traces[0].normalizations.some((note) => note.field === "supportingClaims"), true);
   } finally {
     await server.close();
   }

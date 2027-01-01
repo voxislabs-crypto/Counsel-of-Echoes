@@ -177,6 +177,7 @@ export class LiveProvider implements CouncilProvider {
       "Always include individual viewpoints before the final decision.",
       "If viewpoints disagree, trigger a majority decision using a 2-of-3 rule (or majority of active seats).",
       "If all viewpoints agree, mark full-agreement and voteRequired=false.",
+      "Always include one vote per active seat, even when voteRequired=false; that flag only indicates whether a majority decision is needed.",
       "The finalAnswer must be a 4-line block in this exact order with these labels:",
       "Viewpoints:",
       "Agreement Check:",
