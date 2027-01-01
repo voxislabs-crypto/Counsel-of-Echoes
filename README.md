@@ -165,6 +165,10 @@ A run can set `research: true`. Before proposals, the chamber gathers one eviden
 
 `ollama` runs three local seats through Ollama: Strategist on `llama3.1:8b`, Analyst on `mistral:7b`, and Chaos Gremlin on `qwen2.5:7b`. Voxis stays out. Each request sets `num_ctx` to 8192. Point `OLLAMA_URL` at the daemon, or leave the default `http://localhost:11434`.
 
+## Local Software Reconnaissance (Planned)
+
+The Engineering Council roadmap includes an optional REA reverse-engineering adapter for evidence-producing inspection of authorized local software targets. REA is a separate analysis capability, not a fourth seat or an execution authority. Integration is not yet implemented; installation, dependency and data-handling review, isolation, target allowlists, provenance-preserving evidence normalization, and explicit approval gates are required first. See [REA Reverse-Engineering Capability](docs/REA_REVERSE_ENGINEERING_CAPABILITY.md) for scope and acceptance criteria.
+
 ## Evaluation Harness
 
 The repo can now score the council against a single-agent baseline.
