@@ -255,6 +255,7 @@ export class LiveProvider implements CouncilProvider {
     return recoverSynthesis(this.agentId, this.modelName, raw, {
       resolutionTrace: input.resolutionTrace,
       question: input.question,
+      sourcePrompt: user,
       onTrace: input.onOutputTrace
     }, (request) => this.requestJson(system, request.prompt, input.signal));
   }

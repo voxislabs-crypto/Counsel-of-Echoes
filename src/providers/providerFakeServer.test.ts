@@ -162,8 +162,9 @@ test("groq retries JSON validation failures without provider JSON mode", async (
     await server.close();
   }
 });
-test("live synthesis repairs missing fields and restores the host resolution trace", async () => {
+test("live synthesis repairs invalid deliberation and records bounded host normalizations", async () => {
   let hits = 0;
+  let repairPrompt = "";
   const traces: Array<{ stage: string; result: string; normalizations: Array<{ field: string; action: string }> }> = [];
   const resolutionTrace: ResolutionTraceItem[] = [{
     claimRef: "gpt:c1",
@@ -181,7 +182,7 @@ test("live synthesis repairs missing fields and restores the host resolution tra
     disagreements: ["Whether cancellation can win a completion race."],
     uncertainties: ["Handler cooperation is not guaranteed."],
     confidenceBand: "medium",
-    nextActions: ["Add a dedicated timeout abort path."],
+    nextActions: Array.from({ length: 7 }, (_, index) => "Next action " + index),
     resolutionTrace: [{ statement: "bad model trace", disposition: "accepted", sourceAgents: ["gpt"], challengedBy: [], score: 0.8, rationale: "bad", evidenceStatus: "strong" }],
     deliberation: {
       agreementState: "disagreement",
@@ -190,20 +191,30 @@ test("live synthesis repairs missing fields and restores the host resolution tra
         { agentId: "claude", perspective: "Timeout state is misclassified.", primaryClaim: "gpt:c1", disposition: "monitor" }
       ],
       voteRequired: true,
-      votes: [
-        { agentId: "gpt", ballot: "accepted", reason: "Direct source evidence." },
-        { agentId: "claude", ballot: "monitor", reason: "Race semantics need qualification." }
-      ],
+      votes: Array.from({ length: 5 }, (_, index) => ({ agentId: index % 2 === 0 ? "gpt" : "claude", ballot: "monitor", reason: "Repeated seat ballot " + index })),
       winningDisposition: "monitor",
       consensusSummary: "The core defect is supported, with one race caveat."
     }
   };
+  const repairedDeliberation = {
+    agreementState: "disagreement",
+    viewpoints: [
+      { agentId: "gpt", perspective: "Timeout abort is missing.", primaryClaim: "gpt:c1", disposition: "accepted" },
+      { agentId: "claude", perspective: "Timeout state is misclassified.", primaryClaim: "gpt:c1", disposition: "monitor" }
+    ],
+    voteRequired: true,
+    votes: [
+      { agentId: "gpt", ballot: "accepted", reason: "Direct source evidence." },
+      { agentId: "claude", ballot: "monitor", reason: "Race semantics need qualification." }
+    ],
+    winningDisposition: "monitor",
+    consensusSummary: "The core defect is supported, with one race caveat."
+  };
   const server = await listen(async (request, response) => {
     hits += 1;
-    await readBody(request);
-    const content = hits === 1
-      ? JSON.stringify(firstSynthesis)
-      : JSON.stringify({ decisionRationale: { summary: "The timeout path is defective, but cancellation races need a bounded contract.", keyFactors: ["The timeout path never aborts the handler.", "The host resolution trace is authoritative."] } });
+    const body = JSON.parse(await readBody(request)) as { messages?: Array<{ role?: string; content?: string }> };
+    if (hits === 2) repairPrompt = body.messages?.find((message) => message.role === "user")?.content ?? "";
+    const content = hits === 1 ? JSON.stringify(firstSynthesis) : JSON.stringify({ deliberation: repairedDeliberation });
     response.writeHead(200, { "Content-Type": "application/json" });
     response.end(JSON.stringify({ choices: [{ message: { content } }] }));
   });
@@ -211,26 +222,29 @@ test("live synthesis repairs missing fields and restores the host resolution tra
     const provider = new LiveProvider({ kind: "groq", apiKey: "local-groq-key", modelName: "groq-test", agentId: "gpt", endpoint: server.base + "/v1", timeoutMs: 2_000 });
     const synthesis = await provider.synthesize({
       question: "Should live synthesis recover schema-invalid fields?",
-      context: "",
+      context: "Original context sentinel",
       proposals: [],
       critiques: [],
       resolutionTrace,
       onOutputTrace: (trace) => traces.push({ stage: trace.stage, result: trace.result, normalizations: trace.normalizations })
     });
     assert.equal(hits, 2);
-    assert.equal(synthesis.decisionRationale.summary.includes("timeout path"), true);
+    assert.equal(repairPrompt.includes("Original context sentinel"), true);
+    assert.equal(synthesis.decisionRationale.summary.length > 0, true);
+    assert.equal(synthesis.deliberation.votes.length, 2);
     assert.deepEqual(synthesis.resolutionTrace, resolutionTrace);
     assert.equal(synthesis.supportingClaims.length, 6);
+    assert.equal(synthesis.nextActions.length, 5);
     assert.equal(traces.length, 1);
     assert.equal(traces[0].stage, "synthesis");
     assert.equal(traces[0].result, "accepted");
-    assert.equal(traces[0].normalizations.some((note) => note.field === "resolutionTrace"), true);
-    assert.equal(traces[0].normalizations.some((note) => note.field === "supportingClaims"), true);
+    for (const field of ["resolutionTrace", "supportingClaims", "nextActions", "decisionRationale"]) {
+      assert.equal(traces[0].normalizations.some((note) => note.field === field), true);
+    }
   } finally {
     await server.close();
   }
 });
-
 test("ollama propose reads, fails, and aborts against a local fake server", { timeout: 8_000 }, async () => {
   const requests: Array<{ url: string; status: number }> = [];
   let mode: "ok" | "fail" | "hang" = "ok";
