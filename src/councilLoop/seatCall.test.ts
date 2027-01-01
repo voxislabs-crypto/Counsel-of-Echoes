@@ -19,6 +19,59 @@ function speaker(fetchImpl: typeof fetch) {
   return createSeatSpeaker({} as RuntimeConfig, registry, bindings, fetchImpl);
 }
 
+test("each CouncilLoop seat reaches its immutable provider and model assignment", async () => {
+  const assigned: SeatBinding[] = [
+    { seatId: "gpt", providerId: "xai", modelId: "xai/architect-model" },
+    { seatId: "claude", providerId: "anthropic", modelId: "anthropic/contrarian-model" },
+    { seatId: "grok", providerId: "groq", modelId: "groq/catalyst-model" },
+    { seatId: "judge", providerId: "openai", modelId: "openai/judge-model" }
+  ];
+  const endpoints: Record<string, string> = {
+    xai: "https://xai.test/v1",
+    anthropic: "https://anthropic.test/v1",
+    groq: "https://groq.test/v1",
+    openai: "https://openai.test/v1"
+  };
+  const requests: Array<{ url: string; provider: string; model: string }> = [];
+  const registry = {
+    get: (providerId: string) => ({
+      enabled: true,
+      endpoint: endpoints[providerId],
+      apiKey: `key-${providerId}`
+    })
+  } as unknown as ProviderRegistry;
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const provider = Object.keys(endpoints).find((key) => url.startsWith(endpoints[key]!))!;
+    const body = JSON.parse(String(init?.body)) as { model: string };
+    requests.push({ url, provider, model: body.model });
+    return provider === "anthropic"
+      ? new Response(JSON.stringify({ content: [{ type: "text", text: "contrarian response" }] }), { status: 200 })
+      : new Response(JSON.stringify({ choices: [{ message: { content: `${provider} response` } }] }), { status: 200 });
+  };
+  const seats = createSeatSpeaker({} as RuntimeConfig, registry, assigned, fetchImpl);
+  assert.deepEqual(seats.providerAssignments, [
+    { seatId: "architect", providerId: "xai", modelId: "xai/architect-model" },
+    { seatId: "contrarian", providerId: "anthropic", modelId: "anthropic/contrarian-model" },
+    { seatId: "catalyst", providerId: "groq", modelId: "groq/catalyst-model" },
+    { seatId: "judge", providerId: "openai", modelId: "openai/judge-model" }
+  ]);
+
+  const results = await Promise.all([
+    seats.complete("model_a", "Architect task"),
+    seats.complete("model_b", "Contrarian task"),
+    seats.complete("model_c", "Catalyst task"),
+    seats.judge!("Judge task")
+  ]);
+  assert.deepEqual(results, ["xai response", "contrarian response", "groq response", "openai response"]);
+  assert.deepEqual(requests.map(({ provider, model }) => ({ provider, model })).sort((a, b) => a.provider.localeCompare(b.provider)), [
+    { provider: "anthropic", model: "anthropic/contrarian-model" },
+    { provider: "groq", model: "groq/catalyst-model" },
+    { provider: "openai", model: "openai/judge-model" },
+    { provider: "xai", model: "xai/architect-model" }
+  ]);
+});
+
 function streamResponse(text = "STREAM_OK"): Response {
   const encoder = new TextEncoder();
   const body = new ReadableStream<Uint8Array>({
