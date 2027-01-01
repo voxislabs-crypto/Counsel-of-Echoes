@@ -191,6 +191,7 @@ export class CouncilService {
     signal: AbortSignal,
     controller: AbortController
   ): Promise<void> {
+    let synthesisOutputTrace: OutputTrace | undefined;
     try {
       await this.store.setStatus(runId, "running");
       if (request.workspace) await openChamberWorkspace(this.store, runId, request.question);
@@ -387,7 +388,8 @@ export class CouncilService {
           resolutionTrace,
           evidence,
           lens: request.lens,
-          signal
+          signal,
+          onOutputTrace: (trace) => { synthesisOutputTrace = trace; }
         });
       } catch (error) {
         if (signal.aborted || isProviderAbort(error) || mode !== "mock") throw error;
@@ -407,7 +409,8 @@ export class CouncilService {
         runId,
         type: "synthesis.completed",
         payload: {
-          synthesis
+          synthesis,
+          ...(synthesisOutputTrace ? { outputTrace: synthesisOutputTrace } : {})
         }
       });
       if (request.workspace) await closeChamberWorkspace(this.store, runId, synthesis);
@@ -443,7 +446,8 @@ export class CouncilService {
         runId,
         type: "run.failed",
         payload: {
-          message
+          message,
+          ...(synthesisOutputTrace ? { outputTrace: synthesisOutputTrace } : {})
         }
       });
       await this.store.setStatus(runId, "failed", message);

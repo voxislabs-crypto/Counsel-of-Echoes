@@ -3,6 +3,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
 import type { AgentId } from "../core/agents.js";
+import type { ResolutionTraceItem } from "../core/schemas.js";
 import { LiveProvider } from "./liveProvider.js";
 import { createOllamaProvider } from "./ollamaProvider.js";
 
@@ -161,6 +162,73 @@ test("groq retries JSON validation failures without provider JSON mode", async (
     await server.close();
   }
 });
+test("live synthesis repairs missing fields and restores the host resolution trace", async () => {
+  let hits = 0;
+  const traces: Array<{ stage: string; result: string; normalizations: Array<{ field: string; action: string }> }> = [];
+  const resolutionTrace: ResolutionTraceItem[] = [{
+    claimRef: "gpt:c1",
+    statement: "Timeout does not abort underlying work.",
+    disposition: "accepted",
+    sourceAgents: ["gpt"],
+    challengedBy: ["claude"],
+    score: 0.9,
+    rationale: "The timeout branch never aborts the controller.",
+    evidenceStatus: "unchecked"
+  }];
+  const firstSynthesis = {
+    finalAnswer: "Viewpoints: two seats agree.\\nAgreement Check: disagreement.\\nVote: monitor.\\nFinal Decision: monitor.",
+    supportingClaims: [{ statement: "Timeout does not abort work.", sourceAgents: ["gpt"], supportCount: 1, challengeCount: 0, confidence: 0.9 }],
+    disagreements: ["Whether cancellation can win a completion race."],
+    uncertainties: ["Handler cooperation is not guaranteed."],
+    confidenceBand: "medium",
+    nextActions: ["Add a dedicated timeout abort path."],
+    resolutionTrace: [{ statement: "bad model trace", disposition: "accepted", sourceAgents: ["gpt"], challengedBy: [], score: 0.8, rationale: "bad", evidenceStatus: "strong" }],
+    deliberation: {
+      agreementState: "disagreement",
+      viewpoints: [
+        { agentId: "gpt", perspective: "Timeout abort is missing.", primaryClaim: "gpt:c1", disposition: "accepted" },
+        { agentId: "claude", perspective: "Timeout state is misclassified.", primaryClaim: "gpt:c1", disposition: "monitor" }
+      ],
+      voteRequired: true,
+      votes: [
+        { agentId: "gpt", ballot: "accepted", reason: "Direct source evidence." },
+        { agentId: "claude", ballot: "monitor", reason: "Race semantics need qualification." }
+      ],
+      winningDisposition: "monitor",
+      consensusSummary: "The core defect is supported, with one race caveat."
+    }
+  };
+  const server = await listen(async (request, response) => {
+    hits += 1;
+    await readBody(request);
+    const content = hits === 1
+      ? JSON.stringify(firstSynthesis)
+      : JSON.stringify({ decisionRationale: { summary: "The timeout path is defective, but cancellation races need a bounded contract.", keyFactors: ["The timeout path never aborts the handler.", "The host resolution trace is authoritative."] } });
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ choices: [{ message: { content } }] }));
+  });
+  try {
+    const provider = new LiveProvider({ kind: "groq", apiKey: "local-groq-key", modelName: "groq-test", agentId: "gpt", endpoint: server.base + "/v1", timeoutMs: 2_000 });
+    const synthesis = await provider.synthesize({
+      question: "Should live synthesis recover schema-invalid fields?",
+      context: "",
+      proposals: [],
+      critiques: [],
+      resolutionTrace,
+      onOutputTrace: (trace) => traces.push({ stage: trace.stage, result: trace.result, normalizations: trace.normalizations })
+    });
+    assert.equal(hits, 2);
+    assert.equal(synthesis.decisionRationale.summary.includes("timeout path"), true);
+    assert.deepEqual(synthesis.resolutionTrace, resolutionTrace);
+    assert.equal(traces.length, 1);
+    assert.equal(traces[0].stage, "synthesis");
+    assert.equal(traces[0].result, "accepted");
+    assert.equal(traces[0].normalizations.some((note) => note.field === "resolutionTrace"), true);
+  } finally {
+    await server.close();
+  }
+});
+
 test("ollama propose reads, fails, and aborts against a local fake server", { timeout: 8_000 }, async () => {
   const requests: Array<{ url: string; status: number }> = [];
   let mode: "ok" | "fail" | "hang" = "ok";

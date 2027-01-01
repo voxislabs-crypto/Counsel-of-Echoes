@@ -1,7 +1,8 @@
 import { agentProfiles, type AgentId } from "../core/agents.js";
-import { synthesisSchema, type Critique, type Proposal, type Synthesis } from "../core/schemas.js";
+import { type Critique, type Proposal, type Synthesis } from "../core/schemas.js";
 import { recoverCritique } from "./critiqueOutput.js";
 import { recoverProposal } from "./proposalOutput.js";
+import { recoverSynthesis } from "./synthesisOutput.js";
 import type { CouncilProvider, CritiqueInput, ProposalInput, SynthesisInput } from "./types.js";
 import { renderEvidenceData } from "../research/service.js";
 import { codeLensLines } from "./codeLens.js";
@@ -250,7 +251,11 @@ export class LiveProvider implements CouncilProvider {
     ].join("\n");
 
     const raw = await this.requestJson(system, user, input.signal);
-    return synthesisSchema.parse(raw);
+    return recoverSynthesis(this.agentId, this.modelName, raw, {
+      resolutionTrace: input.resolutionTrace,
+      question: input.question,
+      onTrace: input.onOutputTrace
+    }, (request) => this.requestJson(system, request.prompt, input.signal));
   }
 
   async respond(prompt: string, signal?: AbortSignal): Promise<string> {

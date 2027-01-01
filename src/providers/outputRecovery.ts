@@ -25,7 +25,7 @@ export type OutputRepairRequest = {
 export type OutputTrace = {
   seat: string;
   model: string;
-  stage: "proposal" | "critique";
+  stage: "proposal" | "critique" | "synthesis";
   raw: unknown;
   normalizations: NormalizationNote[];
   validationErrors: ValidationIssue[];
@@ -52,7 +52,7 @@ export type PreparedOutput = {
 };
 
 type RecoverOptions<T> = {
-  stage: "proposal" | "critique";
+  stage: "proposal" | "critique" | "synthesis";
   stageLabel: string;
   schema: z.ZodTypeAny;
   raw: Record<string, unknown>;

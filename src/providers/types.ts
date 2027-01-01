@@ -37,6 +37,7 @@ export type SynthesisInput = {
   evidence?: EvidenceBundle;
   lens?: CouncilLens;
   signal?: AbortSignal;
+  onOutputTrace?: (trace: OutputTrace) => void;
 };
 
 export interface CouncilProvider {
