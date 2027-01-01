@@ -234,8 +234,9 @@ export class ProjectExecutionGraphStore {
     projectId: string;
     startedAt: string;
     actionId?: string;
+    expectedVersion?: number;
   }): Promise<ProjectExecutionState> {
-    return this.transition(input, { kind: "project_started", startedAt: input.startedAt });
+    return this.transition(input, { kind: "project_started", startedAt: input.startedAt }, input.expectedVersion);
   }
 
   async startPhase(input: {

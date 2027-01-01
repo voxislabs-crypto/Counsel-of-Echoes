@@ -843,6 +843,64 @@ export function createApp({
     });
   });
 
+  app.post("/api/project-graphs/:runId/:projectId/start", async (request, response) => {
+    const identity = sessionAuthority.resolve(readCookie(request.headers.cookie, "coe_session"));
+    if (!identity || !sessionAuthority.verifyCsrf(identity, request.get("x-coe-csrf"))) {
+      response.status(401).json({ message: "A valid local session and session-bound CSRF token are required." });
+      return;
+    }
+    if (!(blackboard instanceof RunStoreBlackboardAdapter) || !projectExecutionRuntime) {
+      response.status(503).json({ message: "Project execution runtime is unavailable." });
+      return;
+    }
+    if (!projectExecutionRuntime.policy.enabled) {
+      response.status(409).json({ message: "Project start is disabled by the host autonomy policy. The graph was not changed." });
+      return;
+    }
+    const expectedGraphVersion = request.body?.expectedGraphVersion;
+    if (!Number.isInteger(expectedGraphVersion) || expectedGraphVersion < 1) {
+      response.status(400).json({ message: "A positive expectedGraphVersion is required." });
+      return;
+    }
+    try {
+      const state = await projectExecutionRuntime.graphStore.read(request.params.runId, request.params.projectId);
+      if (!state) {
+        response.status(404).json({ message: "Project graph not found." });
+        return;
+      }
+      if (state.version !== expectedGraphVersion) {
+        response.status(409).json({ message: "Project graph changed; refresh before starting.", currentVersion: state.version });
+        return;
+      }
+      if (state.status !== "approved") {
+        response.status(409).json({ message: "Only an approved project can be started." });
+        return;
+      }
+      let updated = await projectExecutionRuntime.graphStore.startProject({
+        runId: state.runId,
+        projectId: state.projectId,
+        startedAt: new Date().toISOString(),
+        expectedVersion: expectedGraphVersion,
+        actionId: "project-start:" + state.projectId + ":v" + expectedGraphVersion + ":session:" + identity.sessionId
+      });
+      const initialPhases = updated.graph.phases.filter((phase) => phase.dependsOnPhaseIds.length === 0);
+      for (const phase of initialPhases) {
+        updated = await projectExecutionRuntime.graphStore.startPhase({
+          runId: updated.runId,
+          projectId: updated.projectId,
+          phaseId: phase.phaseId,
+          startedAt: new Date().toISOString(),
+          actionId: "project-start-phase:" + updated.projectId + ":" + phase.phaseId + ":v" + expectedGraphVersion
+        });
+      }
+      response.status(200).json({ project: updated });
+    } catch (error) {
+      const message = errorMessage(error, "Project could not be started.");
+      const status = message.startsWith("Unknown run:") || message.startsWith("Unknown project graph:") ? 404 : 409;
+      response.status(status).json({ message });
+    }
+  });
+
   app.post("/api/project-graphs/:runId/:projectId/dispatch", async (request, response) => {
     const identity = sessionAuthority.resolve(readCookie(request.headers.cookie, "coe_session"));
     if (!identity || !sessionAuthority.verifyCsrf(identity, request.get("x-coe-csrf"))) {

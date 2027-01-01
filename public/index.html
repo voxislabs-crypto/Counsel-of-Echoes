@@ -485,7 +485,11 @@
           <section class="panel project-graph-review">
             <div class="panel-head">
               <div><p class="kicker">Review and approval</p><h2>Proposal detail</h2></div>
-              <button type="button" id="project-graph-approve" disabled>Approve exact proposal</button>
+              <div class="project-graph-actions">
+                <button type="button" id="project-graph-approve" disabled>Approve exact proposal</button>
+                <button type="button" id="project-graph-start" class="ghost-button" disabled>Start approved project</button>
+                <button type="button" id="project-graph-dispatch" class="ghost-button" disabled>Dispatch ready tasks</button>
+              </div>
             </div>
             <div id="project-graph-result" class="project-graph-result">
               <p class="workspace-empty">No project loaded. Generate a proposal or load one using its RunStore identifiers.</p>

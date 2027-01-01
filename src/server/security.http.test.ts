@@ -81,6 +81,10 @@ test("project dispatch route requires an authenticated session before checking r
   });
   assert.equal(response.status, 401);
   assert.match(String(response.body.message), /valid local session/);
+  const startResponse = await request(harness, "/api/project-graphs/run_fixture/project_fixture/start", {
+    method: "POST", body: { expectedGraphVersion: 1 }
+  });
+  assert.equal(startResponse.status, 401);
 });
 
 
@@ -148,14 +152,21 @@ test("project dispatch HTTP route executes an enabled controlled runtime with se
     runId: run.runId, projectId: graph.projectId, approvedBy: "http-test-approver",
     approvedAt: now, actionId: "http_test_approve_project"
   });
-  await executionRuntime.graphStore.startProject({
-    runId: run.runId, projectId: graph.projectId, startedAt: now,
-    actionId: "http_test_start_project"
+  const startSession = await request(harness, "/api/auth/session");
+  const startCookie = startSession.setCookie?.split(";")[0];
+  const startCsrf = String(startSession.body.csrfToken ?? "");
+  assert.ok(startCookie);
+  const approvedState = await executionRuntime.graphStore.read(run.runId, graph.projectId);
+  assert.ok(approvedState);
+  const startResponse = await request(harness, `/api/project-graphs/${run.runId}/${graph.projectId}/start`, {
+    method: "POST", cookie: startCookie, csrf: startCsrf,
+    body: { expectedGraphVersion: approvedState.version }
   });
-  await executionRuntime.graphStore.startPhase({
-    runId: run.runId, projectId: graph.projectId, phaseId: "phase_http_dispatch_01",
-    startedAt: now
-  });
+  assert.equal(startResponse.status, 200, startResponse.raw);
+  assert.equal((startResponse.body.project as { status: string }).status, "running");
+  assert.equal((startResponse.body.project as { phases: Array<{ status: string }> }).phases[0]?.status, "active");
+  assert.equal(providerCalls.length, 0, "Starting a project must not dispatch worker tasks.");
+  // Initial phase activation is part of the authenticated project-start transition.
   const before = await executionRuntime.graphStore.read(run.runId, graph.projectId);
   assert.ok(before);
   const session = await request(harness, "/api/auth/session");
@@ -196,6 +207,12 @@ test("project dispatch HTTP route returns 409 with disabled policy before any ta
   const cookie = session.setCookie?.split(";")[0];
   const csrfToken = String(session.body.csrfToken ?? "");
   assert.ok(cookie);
+  const startResponse = await request(harness, "/api/project-graphs/run_disabled_123/project_disabled_123/start", {
+    method: "POST", cookie, csrf: csrfToken,
+    body: { expectedGraphVersion: 1 }
+  });
+  assert.equal(startResponse.status, 409);
+  assert.match(String(startResponse.body.message), /disabled by the host autonomy policy/);
   const response = await request(harness, "/api/project-graphs/run_disabled_123/project_disabled_123/dispatch", {
     method: "POST", cookie, csrf: csrfToken,
     body: { expectedGraphVersion: 1, leaseDurationMs: 30_000 }

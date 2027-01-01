@@ -9,6 +9,9 @@ export function mountProjectGraphs() {
   const executionStatus = document.querySelector("#project-execution-status");
   const result = document.querySelector("#project-graph-result");
   const approveButton = document.querySelector("#project-graph-approve");
+  const startButton = document.querySelector("#project-graph-start");
+  const dispatchButton = document.querySelector("#project-graph-dispatch");
+  let executionEnabled = false;
   const loadForm = document.querySelector("#project-graph-load-form");
   const runIdField = document.querySelector("#project-graph-run-id");
   const projectIdField = document.querySelector("#project-graph-project-id");
@@ -26,6 +29,8 @@ export function mountProjectGraphs() {
       const response = await fetch("/api/project-execution/status", { cache: "no-store" });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body.message ?? "Execution policy status is unavailable.");
+      executionEnabled = body.available === true && body.enabled === true;
+      syncLifecycleControls();
       if (!body.available) {
         executionStatus.textContent = "Project execution runtime unavailable. Proposals can still be reviewed and stored.";
       } else if (!body.enabled) {
@@ -111,6 +116,61 @@ export function mountProjectGraphs() {
       void refreshDiscovery();
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Approval failed.", true);
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  startButton?.addEventListener("click", async () => {
+    if (busy || !executionEnabled || !current || current.status !== "approved") return;
+    if (!window.confirm("Start this approved project? This enables its explicitly approved task graph for manual dispatch; no task is dispatched by this action.")) return;
+    setBusy(true, "Starting approved project...");
+    try {
+      const sessionResponse = await fetch("/api/auth/session", { cache: "no-store" });
+      const session = await sessionResponse.json().catch(() => ({}));
+      if (!sessionResponse.ok || typeof session.csrfToken !== "string") throw new Error(session.message ?? "A local execution session could not be established.");
+      const response = await fetch("/api/project-graphs/" + encodeURIComponent(current.runId) + "/" + encodeURIComponent(current.projectId) + "/start", {
+        method: "POST", headers: { "Content-Type": "application/json", "X-COE-CSRF": session.csrfToken },
+        body: JSON.stringify({ expectedGraphVersion: current.version })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message ?? "Project start failed.");
+      current = body.project;
+      remember(current);
+      renderProject(current);
+      setStatus("Project started. No tasks were dispatched; use Dispatch ready tasks to initiate an explicit worker run.", false);
+      void refreshDiscovery();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Project start failed.", true);
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  dispatchButton?.addEventListener("click", async () => {
+    if (busy || !executionEnabled || !current || current.status !== "running") return;
+    if (!window.confirm("Manually dispatch eligible tasks for this running project under the enabled host policy?")) return;
+    setBusy(true, "Dispatching eligible project tasks...");
+    try {
+      const sessionResponse = await fetch("/api/auth/session", { cache: "no-store" });
+      const session = await sessionResponse.json().catch(() => ({}));
+      if (!sessionResponse.ok || typeof session.csrfToken !== "string") throw new Error(session.message ?? "A local execution session could not be established.");
+      const response = await fetch("/api/project-graphs/" + encodeURIComponent(current.runId) + "/" + encodeURIComponent(current.projectId) + "/dispatch", {
+        method: "POST", headers: { "Content-Type": "application/json", "X-COE-CSRF": session.csrfToken },
+        body: JSON.stringify({ expectedGraphVersion: current.version, leaseDurationMs: 60_000 })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message ?? "Project dispatch failed.");
+      const refresh = await fetch("/api/project-graphs/" + encodeURIComponent(current.runId) + "/" + encodeURIComponent(current.projectId));
+      const refreshed = await refresh.json().catch(() => ({}));
+      if (!refresh.ok) throw new Error(refreshed.message ?? "Dispatch completed, but project state could not be refreshed.");
+      current = refreshed.project;
+      remember(current);
+      renderProject(current);
+      setStatus("Manual dispatch request completed. Review the refreshed task states and receipts.", false);
+      void refreshDiscovery();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Project dispatch failed.", true);
     } finally {
       setBusy(false);
     }
@@ -378,7 +438,8 @@ export function mountProjectGraphs() {
       details.append(make("p", "project-task-meta", `Source head: ${provenance.sourceHeadSeq} · Source events: ${provenance.sourceEventCount} · Proposed: ${provenance.proposedAt}`));
     }
     result.append(details);
-    approveButton.disabled = project.status !== "proposed" || !provenance?.draftHash;
+    approveButton.disabled = busy || project.status !== "proposed" || !provenance?.draftHash;
+    syncLifecycleControls();
     approveButton.textContent = project.status === "approved" ? "Approved" : "Approve exact proposal";
   }
 
@@ -409,11 +470,17 @@ export function mountProjectGraphs() {
     status.dataset.state = isError ? "error" : "ok";
   }
 
+  function syncLifecycleControls() {
+    if (startButton) startButton.disabled = busy || !executionEnabled || !current || current.status !== "approved";
+    if (dispatchButton) dispatchButton.disabled = busy || !executionEnabled || !current || current.status !== "running";
+  }
+
   function setBusy(value, message) {
     busy = value;
     form.querySelector("button[type=submit]").disabled = value;
     if (loadForm) loadForm.querySelector("button[type=submit]").disabled = value;
-    approveButton.disabled = value || !current || current.status !== "proposed";
+    approveButton.disabled = value || !current || current.status !== "proposed" || !current.proposalProvenance?.draftHash;
+    syncLifecycleControls();
     if (message) setStatus(message, false);
   }
 
