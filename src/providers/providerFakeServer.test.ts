@@ -5,6 +5,7 @@ import test from "node:test";
 import type { AgentId } from "../core/agents.js";
 import type { ResolutionTraceItem } from "../core/schemas.js";
 import { LiveProvider } from "./liveProvider.js";
+import { recoverSynthesis } from "./synthesisOutput.js";
 import { createOllamaProvider } from "./ollamaProvider.js";
 
 const liveKinds = [
@@ -236,7 +237,7 @@ test("live synthesis repairs invalid deliberation and records bounded host norma
     evidenceStatus: "unchecked"
   }];
   const firstSynthesis = {
-    finalAnswer: "Viewpoints: two seats agree.\\nAgreement Check: disagreement.\\nVote: monitor.\\nFinal Decision: monitor.",
+    finalAnswer: "Viewpoints: two seats agree.\nAgreement Check: disagreement.\nVote: monitor.\nFinal Decision: monitor.",
     supportingClaims: Array.from({ length: 7 }, (_, index) => ({ statement: "Timeout finding " + index, sourceAgents: ["gpt"], supportCount: 1, challengeCount: 0, confidence: 0.9 })),
     disagreements: ["Whether cancellation can win a completion race."],
     uncertainties: ["Handler cooperation is not guaranteed."],
@@ -292,14 +293,41 @@ test("live synthesis repairs invalid deliberation and records bounded host norma
     assert.equal(synthesis.decisionRationale.summary.length > 0, true);
     assert.equal(synthesis.deliberation.votes.length, 2);
     assert.deepEqual(synthesis.resolutionTrace, resolutionTrace);
-    assert.equal(synthesis.supportingClaims.length, 6);
+    assert.equal(synthesis.supportingClaims.length, 1);
+    assert.deepEqual(synthesis.supportingClaims[0], { statement: "Timeout does not abort underlying work.", sourceAgents: ["gpt"], supportCount: 1, challengeCount: 1, confidence: 0.9 });
+    assert.equal(synthesis.confidenceBand, "low");
+    assert.equal(synthesis.finalAnswer.includes("Provisional:"), true);
+    assert.equal(synthesis.disagreements.some((item) => item.includes("gpt:c1 is challenged by claude")), true);
+    assert.equal(synthesis.uncertainties.some((item) => item.includes("gpt:c1 has evidence status unchecked")), true);
+    assert.equal(synthesis.nextActions[0].includes("Verify each unchecked"), true);
     assert.equal(synthesis.nextActions.length, 5);
     assert.equal(traces.length, 1);
     assert.equal(traces[0].stage, "synthesis");
     assert.equal(traces[0].result, "accepted");
-    for (const field of ["resolutionTrace", "supportingClaims", "nextActions", "decisionRationale"]) {
+    for (const field of ["resolutionTrace", "supportingClaims", "disagreements", "uncertainties", "confidenceBand", "finalAnswer", "nextActions", "decisionRationale"]) {
       assert.equal(traces[0].normalizations.some((note) => note.field === field), true);
     }
+    const rejectedTrace: ResolutionTraceItem[] = [{
+      claimRef: "gpt:c1",
+      statement: "The timeout path reports failure without stopping underlying work.",
+      disposition: "rejected",
+      sourceAgents: ["gpt"],
+      challengedBy: ["claude"],
+      score: 0.1,
+      rationale: "The source evidence contradicts this claim.",
+      evidenceStatus: "contradicted"
+    }];
+    const rejected = await recoverSynthesis(
+      "judge",
+      "test-model",
+      { ...firstSynthesis, deliberation: repairedDeliberation },
+      { resolutionTrace: rejectedTrace },
+      async () => { throw new Error("host rejection normalization should not need repair"); }
+    );
+    assert.deepEqual(rejected.supportingClaims, []);
+    assert.equal(rejected.confidenceBand, "low");
+    assert.equal(rejected.finalAnswer.includes("No claims accepted"), true);
+    assert.equal(rejected.nextActions.some((item) => item.includes("Reassess rejected claims")), true);
   } finally {
     await server.close();
   }

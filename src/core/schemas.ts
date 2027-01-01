@@ -95,7 +95,7 @@ export const decisionRationaleSchema = z.object({
 
 export const synthesisSchema = z.object({
   finalAnswer: z.string().min(1),
-  supportingClaims: z.array(supportingClaimSchema).min(1).max(6),
+  supportingClaims: z.array(supportingClaimSchema).max(6),
   disagreements: z.array(z.string().min(1)).max(6),
   uncertainties: z.array(z.string().min(1)).max(6),
   confidenceBand: z.enum(["low", "medium", "high"]),

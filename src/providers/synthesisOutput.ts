@@ -3,7 +3,7 @@ import { recoverStructuredOutput, type NormalizationNote, type OutputRepairReque
 
 export const synthesisFieldGuide = {
   finalAnswer: "a non-empty four-line block labeled Viewpoints, Agreement Check, Vote, and Final Decision",
-  supportingClaims: "an array of 1 to 6 claims with statement, sourceAgents, supportCount, challengeCount, and confidence from 0 to 1",
+  supportingClaims: "an array of 0 to 6 claims derived only from accepted or monitor entries in the host resolutionTrace; return an empty array if no claims meet either disposition",
   disagreements: "an array of up to 6 plain strings",
   uncertainties: "an array of up to 6 plain strings",
   confidenceBand: "one of low, medium, or high",
@@ -15,8 +15,10 @@ export const synthesisFieldGuide = {
 
 const refusal = [
   "Do not invent claims, source agents, or evidence status.",
-  "Include one ballot for each active seat using that seat’s stated viewpoint; do not invent new positions.",
+  "Include one ballot for each active seat using that seat's stated viewpoint; do not invent new positions.",
   "The resolutionTrace is host-computed and authoritative; it will be restored from the supplied input.",
+  "Supporting claims must be selected only from accepted or monitor entries in the host resolutionTrace; never invent claim counts or source agents. If no claims meet either disposition, return an empty supportingClaims array and state that no claim was accepted.",
+  "Every challenged claim must be represented in disagreements. Claims with unchecked, unsupported, or contradicted evidence must be explicitly provisional and must not be presented as verified.",
   "Include one ballot per active seat even when voteRequired is false; that flag only controls whether a majority decision is needed.",
   "If you cannot supply a failed field from the preserved synthesis, omit that key rather than fabricate it.",
   "If decisionRationale is omitted, the host may derive a concise rationale only from already validated synthesis fields."
@@ -52,12 +54,101 @@ export async function recoverSynthesis(
         notes.push({ field: "resolutionTrace", action: "replaced model-provided trace with the host-computed authoritative trace" });
       }
       const record: Record<string, unknown> = { ...source, resolutionTrace: context.resolutionTrace };
-      if (Array.isArray(source.supportingClaims) && source.supportingClaims.length > 6) {
-        record.supportingClaims = source.supportingClaims.slice(0, 6);
-        notes.push({ field: "supportingClaims", action: "truncated to the six-item schema maximum while preserving model order" });
+      const acceptedTrace = context.resolutionTrace.filter((item) => item.disposition === "accepted");
+      const monitorTrace = context.resolutionTrace.filter((item) => item.disposition === "monitor");
+      const selectedTrace = (acceptedTrace.length > 0 ? acceptedTrace : monitorTrace).slice(0, 6);
+      const canonicalSupportingClaims = selectedTrace.map((item) => ({
+        statement: item.statement,
+        sourceAgents: item.sourceAgents,
+        supportCount: item.sourceAgents.length,
+        challengeCount: item.challengedBy.length,
+        confidence: item.score
+      }));
+      if (JSON.stringify(source.supportingClaims) !== JSON.stringify(canonicalSupportingClaims)) {
+        notes.push({ field: "supportingClaims", action: "rebuilt from the host-computed resolution trace; model-selected claims and counts are non-authoritative" });
       }
-      if (Array.isArray(source.nextActions) && source.nextActions.length > 5) {
-        record.nextActions = source.nextActions.slice(0, 5);
+      record.supportingClaims = canonicalSupportingClaims;
+      const mergeNotes = (value: unknown, additions: string[]): string[] => {
+        const existing = Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.trim().length > 0) : [];
+        return [...new Set([...existing, ...additions])].slice(0, 6);
+      };
+      const noAcceptedClaims = acceptedTrace.length === 0;
+      if (noAcceptedClaims) {
+        record.confidenceBand = "low";
+        const decisionLine = monitorTrace.length > 0
+          ? "Final Decision: Monitor — no claim met the host acceptance criteria; resolve outstanding challenges before implementation."
+          : "Final Decision: No claims accepted — the host resolution trace rejected all candidate claims.";
+        if (typeof record.finalAnswer === "string") {
+          const lines = record.finalAnswer.split(/\r?\n/);
+          const decisionIndex = lines.findIndex((line) => /^Final Decision\s*:/i.test(line));
+          if (decisionIndex >= 0) lines[decisionIndex] = decisionLine;
+          else lines.push(decisionLine);
+          record.finalAnswer = lines.join("\n");
+        }
+        const action = monitorTrace.length > 0
+          ? "Resolve outstanding peer challenges and attach source evidence before implementation."
+          : "Reassess rejected claims with source evidence before implementation.";
+        const actions = Array.isArray(record.nextActions) ? record.nextActions.filter((item): item is string => typeof item === "string" && item.trim().length > 0) : [];
+        record.nextActions = [action, ...actions].slice(0, 5);
+        const rationale = record.decisionRationale && typeof record.decisionRationale === "object" ? record.decisionRationale as Record<string, unknown> : undefined;
+        if (rationale && Array.isArray(rationale.keyFactors)) {
+          const keyFactors = mergeNotes(rationale.keyFactors, ["No claim met the host acceptance criteria; the conclusion remains provisional."]).slice(0, 4);
+          record.decisionRationale = { ...rationale, keyFactors };
+        }
+        notes.push({ field: "supportingClaims", action: monitorTrace.length > 0 ? "restricted supporting claims to monitor entries because the host trace accepted none" : "cleared model-provided supporting claims because the host trace accepted or monitored none" });
+        notes.push({ field: "finalAnswer", action: "replaced the final decision with the host-trace outcome because no claim was accepted" });
+      }
+      const challengeNotes = context.resolutionTrace
+        .filter((item) => item.challengedBy.length > 0)
+        .map((item) => item.claimRef + " is challenged by " + item.challengedBy.join(", ") + ": " + item.rationale);
+      const uncertaintyNotes = context.resolutionTrace
+        .filter((item) => item.evidenceStatus !== "supported")
+        .map((item) => item.claimRef + " has evidence status " + item.evidenceStatus + "; do not treat it as independently verified.");
+
+      if (challengeNotes.length > 0) {
+        const disagreements = mergeNotes(source.disagreements, challengeNotes);
+        if (JSON.stringify(source.disagreements) !== JSON.stringify(disagreements)) {
+          notes.push({ field: "disagreements", action: "merged host-trace challenge details so peer objections remain visible in synthesis" });
+        }
+        record.disagreements = disagreements;
+      }
+      if (uncertaintyNotes.length > 0) {
+        const uncertainties = mergeNotes(source.uncertainties, uncertaintyNotes);
+        if (JSON.stringify(source.uncertainties) !== JSON.stringify(uncertainties)) {
+          notes.push({ field: "uncertainties", action: "merged host-trace evidence status so unchecked or unsupported claims remain explicitly provisional" });
+        }
+        record.uncertainties = uncertainties;
+        if (record.confidenceBand !== "low") {
+          record.confidenceBand = "low";
+          notes.push({ field: "confidenceBand", action: "lowered to low because at least one host-traced claim lacks supported evidence" });
+        }
+        if (typeof record.finalAnswer === "string") {
+          const lines = record.finalAnswer.split(/\r?\n/);
+          const decisionIndex = lines.findIndex((line) => /^Final Decision\s*:/i.test(line));
+          const caveat = "Provisional: at least one claim remains unchecked or unsupported; verify source evidence before implementation.";
+          if (decisionIndex >= 0 && !/provisional|unchecked|unsupported/i.test(lines[decisionIndex])) {
+            lines[decisionIndex] = lines[decisionIndex] + " " + caveat;
+            record.finalAnswer = lines.join("\n");
+            notes.push({ field: "finalAnswer", action: "appended a host-derived provisional-evidence caveat to the final decision line" });
+          }
+        }
+        const rationale = record.decisionRationale && typeof record.decisionRationale === "object" ? record.decisionRationale as Record<string, unknown> : undefined;
+        if (rationale && Array.isArray(rationale.keyFactors)) {
+          const keyFactors = mergeNotes(rationale.keyFactors, ["At least one claim remains unchecked or unsupported; treat the conclusion as provisional."]).slice(0, 4);
+          if (JSON.stringify(rationale.keyFactors) !== JSON.stringify(keyFactors)) {
+            record.decisionRationale = { ...rationale, keyFactors };
+            notes.push({ field: "decisionRationale.keyFactors", action: "added a host-derived provisional-evidence factor" });
+          }
+        }
+        const verificationAction = "Verify each unchecked, unsupported, or contradicted claim against source evidence before implementation.";
+        const actions = Array.isArray(record.nextActions) ? record.nextActions.filter((item): item is string => typeof item === "string" && item.trim().length > 0) : [];
+        if (!actions.some((item) => item.toLowerCase().includes("verify") && item.toLowerCase().includes("evidence"))) {
+          record.nextActions = [verificationAction, ...actions].slice(0, 5);
+          notes.push({ field: "nextActions", action: "added a source-evidence verification action for provisional claims" });
+        }
+      }
+      if (Array.isArray(record.nextActions) && record.nextActions.length > 5) {
+        record.nextActions = record.nextActions.slice(0, 5);
         notes.push({ field: "nextActions", action: "truncated to the five-item schema maximum while preserving model order" });
       }
       if (source.decisionRationale === undefined || source.decisionRationale === null) {
@@ -68,8 +159,8 @@ export async function recoverSynthesis(
         const candidates = [
           ...(Array.isArray(record.supportingClaims) ? record.supportingClaims.map((claim) => claim && typeof claim === "object" ? (claim as Record<string, unknown>).statement : undefined) : []),
           ...(Array.isArray(record.nextActions) ? record.nextActions : []),
-          ...(Array.isArray(source.uncertainties) ? source.uncertainties : []),
-          ...(Array.isArray(source.disagreements) ? source.disagreements : [])
+          ...(Array.isArray(record.uncertainties) ? record.uncertainties : []),
+          ...(Array.isArray(record.disagreements) ? record.disagreements : [])
         ];
         const keyFactors = [...new Set(candidates.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim()))].slice(0, 4);
         if (keyFactors.length < 2 && typeof source.confidenceBand === "string") keyFactors.push("Confidence band: " + source.confidenceBand);
@@ -85,7 +176,9 @@ export async function recoverSynthesis(
     contextLines: [
       context.sourcePrompt ?? "",
       context.question ? "Question: " + context.question : "",
-      "The resolutionTrace is host-computed and authoritative. Do not regenerate or alter it."
+      "The resolutionTrace is host-computed and authoritative. Do not regenerate or alter it.",
+      "Build supportingClaims only from accepted or monitor trace entries; copy sourceAgents, supportCount, challengeCount, and confidence from that trace.",
+      "Reflect every challenge and every unchecked evidence status in disagreements and uncertainties; use provisional language rather than presenting unchecked claims as verified."
     ].filter(Boolean),
     refusal,
     describeFailure: (_phase, issues) => issues.map((issue) => issue.path + ": " + issue.message).join("; ")
