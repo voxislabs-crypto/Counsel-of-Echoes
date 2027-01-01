@@ -293,27 +293,47 @@ export class LiveProvider implements CouncilProvider {
                   ? "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
                   : "https://api.openai.com/v1")).replace(/\/$/, "")}/chat/completions`;
 
-    const response = await this.fetchJson(endpoint, {
+    const requestBody = {
+      model: this.config.modelName,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: user }
+      ],
+      temperature: 0.4,
+      response_format: { type: "json_object" }
+    };
+    const requestInit: RequestInit = {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${this.config.apiKey}`,
+        Authorization: "Bearer " + this.config.apiKey,
         ...(this.config.kind === "openrouter" ? {
           "HTTP-Referer": "http://localhost",
           "X-OpenRouter-Title": "Counsel of Echoes",
           "X-OpenRouter-Metadata": "enabled"
         } : {})
       },
-      body: JSON.stringify({
-        model: this.config.modelName,
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: user }
-        ],
-        temperature: 0.4,
-        response_format: { type: "json_object" }
-      })
-    }, signal);
+      body: JSON.stringify(requestBody)
+    };
+    let response = await this.fetchJson(endpoint, requestInit, signal);
+    // Some Groq models reject JSON-mode generation; retry once with the prompt-constrained contract.
+    if (!response.ok && this.config.kind === "groq") {
+      const errorText = await response.clone().text().catch(() => "");
+      let jsonModeRejected = false;
+      try {
+        const payload = JSON.parse(errorText) as { error?: { code?: string | number } };
+        jsonModeRejected = payload.error?.code === "json_validate_failed";
+      } catch {
+        jsonModeRejected = false;
+      }
+      if (jsonModeRejected) {
+        const { response_format: _responseFormat, ...promptConstrainedBody } = requestBody;
+        response = await this.fetchJson(endpoint, {
+          ...requestInit,
+          body: JSON.stringify(promptConstrainedBody)
+        }, signal);
+      }
+    }
 
     if (!response.ok) {
       const errorText = await response.text().catch(() => "");

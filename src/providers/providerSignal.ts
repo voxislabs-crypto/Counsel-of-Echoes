@@ -1,6 +1,6 @@
-export const LIVE_COUNCIL_TIMEOUT_MS = 120_000;
-// The Judge is a supervisory gate and may use a slower reasoning model than the voting seats.
-// Keep its longer deadline isolated so ordinary seat calls retain the existing latency budget.
+export const LIVE_COUNCIL_TIMEOUT_MS = 300_000;
+// Hosted reasoning endpoints can queue or stream slowly; keep seat calls bounded but allow a longer window.
+// The Judge has its own deadline so the two budgets can diverge independently.
 export const LIVE_JUDGE_TIMEOUT_MS = 300_000;
 
 export type OpenProviderSignal = {

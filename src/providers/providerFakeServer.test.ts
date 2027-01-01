@@ -124,6 +124,43 @@ for (const spec of liveKinds) {
   });
 }
 
+test("groq retries JSON validation failures without provider JSON mode", async () => {
+  let hits = 0;
+  const bodies: Array<Record<string, unknown>> = [];
+  const server = await listen(async (request, response) => {
+    hits += 1;
+    const body = JSON.parse(await readBody(request)) as Record<string, unknown>;
+    bodies.push(body);
+    if (hits === 1) {
+      response.writeHead(400, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ error: { code: "json_validate_failed", message: "Failed to validate JSON." } }));
+      return;
+    }
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ choices: [{ message: { content: proposalJson("gpt", "groq-test") } }] }));
+  });
+  try {
+    const provider = new LiveProvider({
+      kind: "groq",
+      apiKey: "local-groq-key",
+      modelName: "groq-test",
+      agentId: "gpt",
+      endpoint: server.base + "/v1",
+      timeoutMs: 2_000
+    });
+    const proposal = await provider.propose({
+      question: "Should Groq recover from JSON-mode validation failure?",
+      context: "",
+      peers: ["claude", "grok"]
+    });
+    assert.equal(proposal.agentId, "gpt");
+    assert.equal(hits, 2);
+    assert.deepEqual(bodies[0].response_format, { type: "json_object" });
+    assert.equal("response_format" in bodies[1], false);
+  } finally {
+    await server.close();
+  }
+});
 test("ollama propose reads, fails, and aborts against a local fake server", { timeout: 8_000 }, async () => {
   const requests: Array<{ url: string; status: number }> = [];
   let mode: "ok" | "fail" | "hang" = "ok";
