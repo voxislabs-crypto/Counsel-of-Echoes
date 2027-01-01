@@ -58,7 +58,21 @@ async function main() {
   const projectExecutionRuntime = createProjectExecutionRuntime(blackboard, {
     providers: projectWorkerProviders,
     artifactRoot: path.resolve(process.cwd(), "data", "project-artifacts"),
-    workerId: "coe-council-worker"
+    workerId: "coe-council-worker",
+    automatedTestProfiles: [{
+      profileId: "typescript-strict-typecheck",
+      contractIdPrefixes: ["output_"],
+      executable: process.execPath,
+      args: [
+        path.resolve(process.cwd(), "node_modules", "typescript", "bin", "tsc"),
+        "--noEmit", "--strict", "--target", "ES2022",
+        "--module", "NodeNext", "--moduleResolution", "NodeNext",
+        "--pretty", "false", "candidate.ts"
+      ],
+      inputFileName: "candidate.ts",
+      timeoutMs: 30_000,
+      maxOutputBytes: 100_000
+    }]
   });
   const conversations = new ConversationService(
     conversationStore,

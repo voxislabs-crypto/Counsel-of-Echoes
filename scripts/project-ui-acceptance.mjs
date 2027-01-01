@@ -36,7 +36,7 @@ try {
       return JSON.stringify({
         objective: "Deliver a bounded and verified project artifact.",
         phases: [
-          { key: "delivery", title: "Deliver the artifact", description: "Produce the approved candidate artifact.", dependsOnPhaseKeys: [], acceptanceCriteria: [], required: true },
+          { key: "delivery", title: "Deliver the artifact", description: "Produce the approved candidate artifact.", dependsOnPhaseKeys: [], acceptanceCriteria: [{ key: "phase-check", description: "The persisted phase output passes its host-configured automated check.", verificationMethod: "automated_test", required: true }], required: true },
           { key: "synthesis", title: "Synthesize the result", description: "Produce a dependent synthesis artifact.", dependsOnPhaseKeys: ["delivery"], acceptanceCriteria: [], required: true }
         ],
         tasks: [
@@ -82,6 +82,15 @@ try {
   const execution = createProjectExecutionRuntime(board, {
     policy, workerId: "browser-acceptance-worker",
     artifactRoot: path.join(temp, "artifacts"),
+    automatedTestProfiles: [{
+      profileId: "browser-acceptance-nonempty-output",
+      contractIdPrefixes: ["output_"],
+      executable: process.execPath,
+      args: ["-e", "const fs = require('node:fs'); if (!fs.readFileSync('candidate.txt', 'utf8').trim()) process.exit(1);"],
+      inputFileName: "candidate.txt",
+      timeoutMs: 5_000,
+      maxOutputBytes: 10_000
+    }],
     providers: ["gpt", "claude", "grok"].map(agentId => ({
       agentId,
       async respond(prompt) {
@@ -181,6 +190,10 @@ try {
   await evaluate("document.querySelector('#project-graph-dispatch').click()");
   await waitFor("document.querySelector('#project-graph-result').innerText.toLowerCase().includes('completed')", "completed task state");
   assert.ok(workerCalls > 0, "Explicit dispatch did not invoke the mock worker.");
+  const automatedVerifyButton = await waitFor("Array.from(document.querySelectorAll('#project-graph-result button')).find(button => button.textContent.trim() === 'Run automated verification')", "automated phase verification control");
+  assert.ok(automatedVerifyButton);
+  await evaluate("Array.from(document.querySelectorAll('#project-graph-result button')).find(button => button.textContent.trim() === 'Run automated verification').click()");
+  await waitFor("document.querySelector('#project-graph-status').textContent.includes('Trusted automated phase verification: passed')", "trusted automated phase verification");
   const completeButton = await waitFor("Array.from(document.querySelectorAll('#project-graph-result button')).find(button => button.textContent.includes('Submit phase for milestone review'))", "phase completion control");
   assert.ok(completeButton);
   await evaluate("Array.from(document.querySelectorAll('#project-graph-result button')).find(button => button.textContent.includes('Submit phase for milestone review')).click()");

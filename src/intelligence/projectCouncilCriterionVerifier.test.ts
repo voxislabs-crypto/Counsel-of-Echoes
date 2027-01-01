@@ -73,6 +73,6 @@ test("execution-based criteria remain blocked without an execution evidence prov
       artifact: bytes, artifactSha256: sha256
     });
     assert.equal(verdict.result, "blocked");
-    assert.match(verdict.note, /no isolated test or runtime evidence executor/);
+    assert.match(verdict.note, /no host-configured execution evidence provider/);
   }
 });

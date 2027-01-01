@@ -273,6 +273,66 @@ export function mountProjectGraphs() {
     }
   }
 
+  async function verifyAutomatedPhaseCriterion(phaseId, criterionId) {
+    if (busy || !current) return;
+    const phase = current.graph.phases.find((item) => item.phaseId === phaseId);
+    if (!phase) {
+      setStatus("Phase definition is unavailable; refresh the project.", true);
+      return;
+    }
+    const phaseTaskDefinitions = current.graph.tasks.filter((task) => phase.taskIds.includes(task.taskId));
+    const phaseTaskStates = phaseTaskDefinitions.map((task) => current.tasks.find((runtime) => runtime.taskId === task.taskId));
+    if (phaseTaskStates.some((runtime) => runtime?.status !== "completed")) {
+      setStatus("Complete all phase tasks before running phase-level verification.", true);
+      return;
+    }
+    const selected = phaseTaskDefinitions.flatMap((task) => {
+      const runtime = current.tasks.find((item) => item.taskId === task.taskId);
+      return (runtime?.outputs ?? []).map((output) => ({ taskId: task.taskId, ...output }));
+    })[0];
+    if (!selected) {
+      setStatus("No persisted task output is available for phase verification.", true);
+      return;
+    }
+    if (!window.confirm("Run the host-configured verifier against the selected persisted phase output?")) return;
+    setBusy(true, "Running trusted automated phase verification...");
+    try {
+      const sessionResponse = await fetch("/api/auth/session", { cache: "no-store" });
+      const session = await sessionResponse.json().catch(() => ({}));
+      if (!sessionResponse.ok || typeof session.csrfToken !== "string") {
+        throw new Error(session.message ?? "A local verification session could not be established.");
+      }
+      const response = await fetch(
+        "/api/project-graphs/" + encodeURIComponent(current.runId) + "/" + encodeURIComponent(current.projectId) +
+        "/phases/" + encodeURIComponent(phaseId) + "/criteria/" + encodeURIComponent(criterionId) + "/verify",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-COE-CSRF": session.csrfToken },
+          body: JSON.stringify({
+            expectedGraphVersion: current.version,
+            taskId: selected.taskId,
+            contractId: selected.contractId,
+            artifactRef: selected.artifactRef
+          })
+        }
+      );
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message ?? "Automated phase verification failed.");
+      current = body.project;
+      remember(current);
+      renderProject(current);
+      const record = (current.verifications ?? []).find((item) =>
+        item.ownerKind === "phase" && item.ownerId === phaseId && item.criterionId === criterionId && item.attempt === 0
+      );
+      setStatus("Trusted automated phase verification: " + (record?.result ?? "recorded") + ".", record?.result !== "passed");
+      void refreshDiscovery();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Automated phase verification failed.", true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function transitionPhase(phaseId, action) {
     if (busy || !current) return;
     const label = action === "start" ? "Start this dependent phase?" : "Submit this phase for milestone review?";
@@ -487,6 +547,24 @@ export function mountProjectGraphs() {
           reviewButton.addEventListener("click", () => void reviewPhaseCriterion(phase.phaseId, criterion.criterionId, "passed", note.value));
           actions.append(reviewButton);
           card.append(note, actions);
+        } else if (phaseState?.status === "active" &&
+          (criterion.verificationMethod === "automated_test" || criterion.verificationMethod === "runtime_smoke")) {
+          const phaseTaskDefinitions = graph.tasks.filter((task) => task.phaseId === phase.phaseId);
+          const allTasksComplete = phaseTaskDefinitions.every((task) =>
+            project.tasks.find((runtime) => runtime.taskId === task.taskId)?.status === "completed"
+          );
+          const selectedOutput = phaseTaskDefinitions.flatMap((task) => {
+            const runtime = project.tasks.find((item) => item.taskId === task.taskId);
+            return (runtime?.outputs ?? []).map((output) => ({ taskId: task.taskId, ...output }));
+          })[0];
+          const verifyButton = make("button", "ghost-button", "Run automated verification");
+          verifyButton.type = "button";
+          verifyButton.disabled = busy || !allTasksComplete || !selectedOutput;
+          verifyButton.addEventListener("click", () => void verifyAutomatedPhaseCriterion(phase.phaseId, criterion.criterionId));
+          card.append(verifyButton);
+          if (!allTasksComplete || !selectedOutput) {
+            card.append(make("p", "project-task-meta", "Complete the phase tasks and persist an output before verification can run."));
+          }
         } else if (phaseState?.status === "active") {
           card.append(make("p", "project-task-meta", "This criterion requires its configured trusted verifier; manual attestation is not permitted."));
         }

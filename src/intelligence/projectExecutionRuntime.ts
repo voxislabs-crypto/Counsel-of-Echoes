@@ -9,6 +9,7 @@ import { ProjectArtifactStore } from "./projectArtifactStore.js";
 import { ProjectTaskCompletionService } from "./projectTaskCompletionService.js";
 import { ProjectVerificationService } from "./projectVerificationService.js";
 import { ProjectCouncilCriterionVerifier } from "./projectCouncilCriterionVerifier.js";
+import { ProjectExecutionEvidenceExecutor, type ProjectAutomatedTestProfile } from "./projectExecutionEvidenceExecutor.js";
 import { ProjectCouncilWorker } from "./projectCouncilWorker.js";
 import { ProjectCouncilDispatcher } from "./projectCouncilDispatcher.js";
 
@@ -30,6 +31,8 @@ export type ProjectExecutionRuntimeOptions = Readonly<{
   providers: readonly Pick<CouncilProvider, "agentId" | "respond">[];
   artifactRoot: string;
   workerId?: string;
+  /** Host-owned fixed profiles; never sourced from graph, worker, or browser input. */
+  automatedTestProfiles?: readonly ProjectAutomatedTestProfile[];
   /** Test/host injection only; production composition omits this and remains fail-closed. */
   policy?: ProjectAutonomyPolicy;
 }>;
@@ -46,8 +49,14 @@ export function createProjectExecutionRuntime(
   const scheduler = new ProjectExecutionScheduler(graphStore, autonomyLedger, policy);
 
   const completion = artifacts ? new ProjectTaskCompletionService(graphStore, artifacts) : undefined;
-  const verifier = options && artifacts
-    ? new ProjectVerificationService(graphStore, artifacts, new ProjectCouncilCriterionVerifier(options.providers))
+  const executionEvidence = options?.automatedTestProfiles
+    ? new ProjectExecutionEvidenceExecutor(options.automatedTestProfiles)
+    : undefined;
+  const criterionVerifier = options
+    ? new ProjectCouncilCriterionVerifier(options.providers, 60_000, executionEvidence)
+    : undefined;
+  const verifier = options && artifacts && criterionVerifier
+    ? new ProjectVerificationService(graphStore, artifacts, criterionVerifier)
     : undefined;
   const workerId = options?.workerId ?? "coe-council-worker";
   const worker = options && artifacts && completion && verifier
@@ -63,6 +72,7 @@ export function createProjectExecutionRuntime(
     graphStore, autonomyLedger, policy, scheduler, workerReceipts, workerId,
     ...(artifacts ? { artifacts } : {}),
     ...(completion ? { completion } : {}),
+    ...(executionEvidence ? { executionEvidence } : {}),
     ...(verifier ? { verifier } : {}),
     ...(worker ? { worker } : {}),
     ...(dispatcher ? { dispatcher } : {})

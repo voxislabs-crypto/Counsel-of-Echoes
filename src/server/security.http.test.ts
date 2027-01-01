@@ -97,6 +97,11 @@ test("project dispatch route requires an authenticated session before checking r
     method: "POST", body: { expectedGraphVersion: 1, result: "passed", note: "Verified the phase criteria." }
   });
   assert.equal(phaseReview.status, 401);
+  const phaseVerify = await request(harness, "/api/project-graphs/run_fixture/project_fixture/phases/phase_fixture/criteria/criterion_fixture/verify", {
+    method: "POST",
+    body: { expectedGraphVersion: 1, taskId: "task_fixture", contractId: "source_code", artifactRef: "ref" }
+  });
+  assert.equal(phaseVerify.status, 401);
 });
 
 
@@ -111,6 +116,15 @@ test("project dispatch HTTP route executes an enabled controlled runtime with se
     executionRuntime = createProjectExecutionRuntime(blackboard, {
       policy, workerId: "http-test-worker",
       artifactRoot: path.join(os.tmpdir(), "coe-http-dispatch-artifacts-" + process.pid),
+      automatedTestProfiles: [{
+        profileId: "http-nonempty-output-check",
+        contractIdPrefixes: ["deliverable"],
+        executable: process.execPath,
+        args: ["-e", "const fs = require('node:fs'); const value = fs.readFileSync('candidate.json', 'utf8'); if (!value.trim()) process.exit(1);"],
+        inputFileName: "candidate.json",
+        timeoutMs: 5_000,
+        maxOutputBytes: 10_000
+      }],
       providers: (["gpt", "claude", "grok"] as const).map((agentId) => ({
         agentId,
         async respond(prompt: string) {
@@ -137,7 +151,7 @@ test("project dispatch HTTP route executes an enabled controlled runtime with se
     phases: [{
       phaseId: "phase_http_dispatch_01", title: "Evidence", description: "Produce evidence.",
       dependsOnPhaseIds: [], taskIds: ["task_http_dispatch_01"],
-      acceptanceCriterionIds: ["criterion_http_phase_01"], required: true
+      acceptanceCriterionIds: ["criterion_http_phase_01", "criterion_http_phase_auto_01"], required: true
     }, {
       phaseId: "phase_http_dispatch_02", title: "Follow-up", description: "Continue after accepted evidence.",
       dependsOnPhaseIds: ["phase_http_dispatch_01"], taskIds: ["task_http_dispatch_02"],
@@ -150,7 +164,7 @@ test("project dispatch HTTP route executes an enabled controlled runtime with se
       requiredCapabilities: ["reasoning", "structured_output"], resources: [],
       inputArtifactRefs: [],
       outputContracts: [{ contractId: "deliverable", description: "Evidence artifact", required: true }],
-      acceptanceCriterionIds: ["criterion_http_dispatch_01"], executionTarget: "council",
+      acceptanceCriterionIds: ["criterion_http_dispatch_01", "criterion_http_dispatch_auto_task"], executionTarget: "council",
       priority: 80, required: true,
       budgets: { maxAttempts: 1, timeoutMs: 60_000, maxOutputChars: 4000, maxProviderCalls: 1 }
     }, {
@@ -170,10 +184,20 @@ test("project dispatch HTTP route executes an enabled controlled runtime with se
       description: "The artifact is present and matches its recorded digest.",
       verificationMethod: "artifact_integrity", required: true
     }, {
+      criterionId: "criterion_http_dispatch_auto_task", ownerKind: "task",
+      ownerId: "task_http_dispatch_01",
+      description: "The persisted task artifact passes its host-configured automated check.",
+      verificationMethod: "automated_test", required: true
+    }, {
       criterionId: "criterion_http_phase_01", ownerKind: "phase",
       ownerId: "phase_http_dispatch_01",
       description: "A human reviewer confirms the phase deliverable is suitable for the next phase.",
       verificationMethod: "human_review", required: true
+    }, {
+      criterionId: "criterion_http_phase_auto_01", ownerKind: "phase",
+      ownerId: "phase_http_dispatch_01",
+      description: "The persisted phase output is valid structured JSON.",
+      verificationMethod: "automated_test", required: true
     }],
     resources: [], maxParallelTasks: 1, constraints: ["No Forge or deployment."],
     assumptions: ["A single textual artifact is sufficient."], openQuestions: [], createdAt: now
@@ -214,6 +238,37 @@ test("project dispatch HTTP route executes an enabled controlled runtime with se
   const after = await executionRuntime.graphStore.read(run.runId, graph.projectId);
   assert.equal(after?.tasks[0]?.status, "completed");
   assert.equal((response.body.result as { results: Array<{ status: string }> }).results[0]?.status, "completed");
+  assert.ok(after);
+  const taskAutomatedRecord = after.verifications.find((item) => item.criterionId === "criterion_http_dispatch_auto_task");
+  assert.equal(taskAutomatedRecord?.result, "passed", taskAutomatedRecord?.note);
+  assert.equal(taskAutomatedRecord?.trusted, true);
+  assert.match(taskAutomatedRecord?.note ?? "", /Execution evidence: coe-artifact:/);
+  const phaseAutomatedVerification = await request(harness, `/api/project-graphs/${run.runId}/${graph.projectId}/phases/phase_http_dispatch_01/criteria/criterion_http_phase_auto_01/verify`, {
+    method: "POST", cookie, csrf: csrfToken,
+    body: {
+      expectedGraphVersion: after.version,
+      taskId: "task_http_dispatch_01",
+      contractId: "deliverable",
+      artifactRef: after.tasks[0]!.outputs[0]!.artifactRef
+    }
+  });
+  assert.equal(phaseAutomatedVerification.status, 200, phaseAutomatedVerification.raw);
+  const phaseAutomatedState = await executionRuntime.graphStore.read(run.runId, graph.projectId);
+  assert.ok(phaseAutomatedState);
+  const automatedRecord = phaseAutomatedState.verifications.find((item) => item.criterionId === "criterion_http_phase_auto_01");
+  assert.equal(automatedRecord?.result, "passed", automatedRecord?.note);
+  assert.equal(automatedRecord?.trusted, true);
+  assert.match(automatedRecord?.evidenceRef ?? "", /^coe-artifact:/);
+  const stalePhaseVerification = await request(harness, `/api/project-graphs/${run.runId}/${graph.projectId}/phases/phase_http_dispatch_01/criteria/criterion_http_phase_auto_01/verify`, {
+    method: "POST", cookie, csrf: csrfToken,
+    body: {
+      expectedGraphVersion: after.version,
+      taskId: "task_http_dispatch_01",
+      contractId: "deliverable",
+      artifactRef: after.tasks[0]!.outputs[0]!.artifactRef
+    }
+  });
+  assert.equal(stalePhaseVerification.status, 409, "A stale graph version cannot record another phase verification.");
   const preReviewState = await executionRuntime.graphStore.read(run.runId, graph.projectId);
   assert.ok(preReviewState);
   const prematureStart = await request(harness, `/api/project-graphs/${run.runId}/${graph.projectId}/phases/phase_http_dispatch_02/start`, {

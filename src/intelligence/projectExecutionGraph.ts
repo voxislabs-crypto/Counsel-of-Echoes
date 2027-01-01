@@ -362,6 +362,45 @@ export class ProjectExecutionGraphStore {
    * Trusted in-process phase-review entry point. This does not authenticate a
    * human by itself; application composition must supply a verified reviewer.
    */
+  async recordTrustedPhaseVerification(input: {
+    runId: string;
+    projectId: string;
+    ownerId: string;
+    criterionId: string;
+    result: "passed" | "failed" | "blocked";
+    evidenceRef: string;
+    evidenceSha256: string;
+    note: string;
+    verifier: string;
+    verifiedAt: string;
+    actionId?: string;
+    expectedVersion?: number;
+  }): Promise<ProjectExecutionState> {
+    const state = await this.requireState(input.runId, input.projectId);
+    const phase = state.phases.find((item) => item.phaseId === input.ownerId);
+    const criterion = state.graph.acceptanceCriteria.find((item) => item.criterionId === input.criterionId);
+    if (!phase || phase.status !== "active" || !criterion ||
+        criterion.ownerKind !== "phase" || criterion.ownerId !== input.ownerId ||
+        criterion.verificationMethod === "human_review" || criterion.verificationMethod === "manual_check") {
+      throw new Error("Trusted phase verification must target an active phase execution criterion.");
+    }
+    return this.transition(input, {
+      kind: "verification_recorded",
+      ownerKind: "phase",
+      ownerId: input.ownerId,
+      criterionId: input.criterionId,
+      attempt: 0,
+      result: input.result,
+      evidenceRef: input.evidenceRef,
+      evidenceSha256: input.evidenceSha256,
+      note: input.note,
+      verifier: input.verifier,
+      verifiedAt: input.verifiedAt,
+      trust: "trusted",
+      outputContractId: null
+    }, input.expectedVersion);
+  }
+
   async recordTrustedPhaseReview(input: {
     runId: string;
     projectId: string;

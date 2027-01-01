@@ -26,6 +26,6 @@ The scenario exercises the complete controlled lifecycle:
 
 - The test is a runtime-level integration test with deterministic providers. It is not a browser-driven UI test and does not prove live-provider reliability.
 - Authenticated HTTP lifecycle and security behavior remains covered by `security.http.test.ts`, including session/CSRF checks, stale graph versions, review restrictions, disabled-policy behavior, and explicit phase progression.
-- Automated phase-level criteria such as `automated_test` and `runtime_smoke` remain fail-closed until a trusted phase verifier is integrated. Human/manual phase criteria use the authenticated local-session review route.
+- Phase-level `automated_test` criteria use the authenticated trusted-verification route and host-owned fixed profiles. Evidence is persisted as a scoped artifact and its digest is recorded in RunStore. `runtime_smoke` remains fail-closed until a separate OS/container sandbox is configured. Human/manual phase criteria continue to use the authenticated local-session review route.
 - The production host policy remains disabled by default. No live project execution or autonomy activation is part of this acceptance run.
 - Forge integration, repository mutation, deployment, and other external side effects remain outside this worker's authority.

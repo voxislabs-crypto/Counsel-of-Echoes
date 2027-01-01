@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { CouncilProvider } from "../providers/types.js";
 import type { ProjectCriterionVerifier } from "./projectVerificationService.js";
+import type { ProjectExecutionEvidenceExecutor } from "./projectExecutionEvidenceExecutor.js";
 
 export class ProjectCouncilCriterionVerifier implements ProjectCriterionVerifier {
   readonly principalId = "coe-independent-council-reviewer";
@@ -9,7 +10,8 @@ export class ProjectCouncilCriterionVerifier implements ProjectCriterionVerifier
 
   constructor(
     private readonly providers: readonly Pick<CouncilProvider, "agentId" | "respond">[],
-    private readonly timeoutMs = 60_000
+    private readonly timeoutMs = 60_000,
+    private readonly executionEvidence?: Pick<ProjectExecutionEvidenceExecutor, "verify">
   ) {
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 180_000) {
       throw new Error("Council reviewer timeout must be between one and 180 seconds.");
@@ -34,9 +36,21 @@ export class ProjectCouncilCriterionVerifier implements ProjectCriterionVerifier
     }
 
     if (input.method === "automated_test" || input.method === "runtime_smoke") {
+      if (!this.executionEvidence) {
+        return {
+          result: "blocked" as const,
+          note: "Execution-based verification is unavailable: no host-configured execution evidence provider is configured."
+        };
+      }
+      const verdict = await this.executionEvidence.verify({
+        method: input.method,
+        contractId: input.contractId ?? "",
+        artifact: input.artifact
+      });
       return {
-        result: "blocked" as const,
-        note: "Execution-based verification is unavailable: no isolated test or runtime evidence executor is configured."
+        result: verdict.result,
+        note: verdict.note,
+        evidence: verdict.evidence
       };
     }
 

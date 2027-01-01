@@ -1000,6 +1000,62 @@ export function createApp({
     }
   });
 
+  app.post("/api/project-graphs/:runId/:projectId/phases/:phaseId/criteria/:criterionId/verify", async (request, response) => {
+    const identity = sessionAuthority.resolve(readCookie(request.headers.cookie, "coe_session"));
+    if (!identity || !sessionAuthority.verifyCsrf(identity, request.get("x-coe-csrf"))) {
+      response.status(401).json({ message: "A valid local session and session-bound CSRF token are required." });
+      return;
+    }
+    if (!(blackboard instanceof RunStoreBlackboardAdapter) || !projectExecutionRuntime?.verifier) {
+      response.status(503).json({ message: "Trusted project verification runtime is unavailable." });
+      return;
+    }
+    const expectedGraphVersion = request.body?.expectedGraphVersion;
+    const taskId = typeof request.body?.taskId === "string" ? request.body.taskId : "";
+    const contractId = typeof request.body?.contractId === "string" ? request.body.contractId : "";
+    const artifactRef = typeof request.body?.artifactRef === "string" ? request.body.artifactRef : "";
+    if (!Number.isInteger(expectedGraphVersion) || expectedGraphVersion < 1 ||
+        !taskId.trim() || !contractId.trim() || !artifactRef.trim()) {
+      response.status(400).json({ message: "A positive expectedGraphVersion and persisted task artifact identity are required." });
+      return;
+    }
+    try {
+      const state = await projectExecutionRuntime.graphStore.read(request.params.runId, request.params.projectId);
+      if (!state) {
+        response.status(404).json({ message: "Project graph not found." });
+        return;
+      }
+      if (state.version !== expectedGraphVersion) {
+        response.status(409).json({ message: "Project graph changed; refresh before running phase verification.", currentVersion: state.version });
+        return;
+      }
+      const criterion = state.graph.acceptanceCriteria.find((item) => item.criterionId === request.params.criterionId);
+      if (!criterion || criterion.ownerKind !== "phase" || criterion.ownerId !== request.params.phaseId ||
+          criterion.verificationMethod === "human_review" || criterion.verificationMethod === "manual_check") {
+        response.status(409).json({ message: "This route only executes declared automated phase criteria." });
+        return;
+      }
+      const updated = await projectExecutionRuntime.verifier.verifyPhaseCriterion({
+        runId: state.runId,
+        projectId: state.projectId,
+        phaseId: request.params.phaseId,
+        criterionId: criterion.criterionId,
+        taskId,
+        contractId,
+        artifactRef,
+        expectedGraphVersion,
+        actionId: "phase-verification-" + createHash("sha256")
+          .update([state.runId, state.projectId, request.params.phaseId, criterion.criterionId, taskId, contractId, artifactRef, String(expectedGraphVersion), identity.sessionId].join("\\0"))
+          .digest("hex")
+      });
+      response.status(200).json({ project: updated });
+    } catch (error) {
+      const message = errorMessage(error, "Phase criterion verification failed.");
+      const status = message.startsWith("Unknown run:") || message.startsWith("Unknown project graph:") ? 404 : 409;
+      response.status(status).json({ message });
+    }
+  });
+
   app.post("/api/project-graphs/:runId/:projectId/phases/:phaseId/criteria/:criterionId/review", async (request, response) => {
     const identity = sessionAuthority.resolve(readCookie(request.headers.cookie, "coe_session"));
     if (!identity || !sessionAuthority.verifyCsrf(identity, request.get("x-coe-csrf"))) {
