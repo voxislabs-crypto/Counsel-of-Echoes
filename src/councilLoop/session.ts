@@ -532,7 +532,36 @@ export class CouncilLoop {
     if (this.judgeMode === "conversing") return;
     if (!this.speaker.judge) throw new Error("The mandatory Judge provider is unavailable.");
     try {
-      const raw = await this.speaker.judge(judgePrompt(this.question, this.blackboard, this.transcript, this.pendingBids, this.judgeNotes));
+      const assignment = this.providerAssignments.find((item) => item.seatId === "judge");
+      const callId = randomUUID();
+      const startedAt = new Date().toISOString();
+      const startedMs = Date.now();
+      const recordJudgeCall = (status: "started" | "completed" | "failed", details: { outputChars?: number; error?: unknown } = {}) =>
+        this.recordEvent("collaboration.council.provider.call.recorded", {
+          schemaVersion: 1,
+          callId,
+          seatId: "judge",
+          providerId: assignment?.providerId ?? "unresolved",
+          modelId: assignment?.modelId ?? "unresolved",
+          status,
+          attempt: 1,
+          retryOfCallId: null,
+          startedAt,
+          finishedAt: status === "started" ? null : new Date().toISOString(),
+          durationMs: status === "started" ? null : Math.max(0, Date.now() - startedMs),
+          outputChars: status === "completed" ? details.outputChars ?? 0 : null,
+          errorName: status === "failed" ? (details.error instanceof Error ? details.error.name : "Error") : null,
+          errorCode: status === "failed" ? errorCodeOf(details.error) ?? null : null
+        });
+      await recordJudgeCall("started");
+      let raw: string;
+      try {
+        raw = await this.speaker.judge(judgePrompt(this.question, this.blackboard, this.transcript, this.pendingBids, this.judgeNotes));
+      } catch (error) {
+        await recordJudgeCall("failed", { error });
+        throw error;
+      }
+      await recordJudgeCall("completed", { outputChars: raw.length });
       const handoff = parseJudgeHandoff(raw);
       const note = (handoff.speech || handoff.decision?.reason || handoff.inject)
         .split(/\r?\n/).map((line) => line.trim()).filter(Boolean).slice(0, 2).join(" ").slice(0, 500);

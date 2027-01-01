@@ -1,6 +1,6 @@
 import type { RuntimeConfig } from "../providers/index.js";
 import { requestOllamaChat } from "../providers/ollamaChat.js";
-import { LIVE_COUNCIL_TIMEOUT_MS, openProviderSignal } from "../providers/providerSignal.js";
+import { LIVE_COUNCIL_TIMEOUT_MS, LIVE_JUDGE_TIMEOUT_MS, openProviderSignal } from "../providers/providerSignal.js";
 import type { ProviderId, ProviderRegistry } from "../providers/registry.js";
 import type { SeatBinding } from "../providers/seatBindings.js";
 import type { CouncilLoopSeat, SeatProviderAssignment, SeatSpeaker } from "./types.js";
@@ -54,7 +54,7 @@ export function createSeatSpeaker(
       if (!binding) throw new Error("Assign a provider to the Judge before it can speak.");
       const provider = registry.get(binding.providerId, config);
       if (!provider.enabled) throw new Error(`${binding.providerId} is disabled.`);
-      return completePrompt(binding.providerId, provider.endpoint, provider.apiKey, binding.modelId, prompt, fetchImpl);
+      return completePrompt(binding.providerId, provider.endpoint, provider.apiKey, binding.modelId, prompt, fetchImpl, LIVE_JUDGE_TIMEOUT_MS);
     },
     async stream(seat, prompt, onToken, signal) {
       const binding = bindings.find((item) => item.seatId === seatAgent[seat]);
@@ -237,7 +237,8 @@ export async function completePrompt(
   apiKey: string | undefined,
   model: string,
   prompt: string,
-  fetchImpl: typeof fetch
+  fetchImpl: typeof fetch,
+  timeoutMs = LIVE_COUNCIL_TIMEOUT_MS
 ): Promise<string> {
   if (providerId === "ollama") {
     return requestOllamaChat(`${endpoint.replace(/\/$/, "")}/api/chat`, {
@@ -251,8 +252,8 @@ export async function completePrompt(
     });
   }
   if (!apiKey) throw new Error(`${providerId} has no configured API key.`);
-  if (providerId === "anthropic") return anthropicMessage(endpoint, apiKey, model, prompt, fetchImpl);
-  return openAiMessage(providerId, endpoint, apiKey, model, prompt, fetchImpl);
+  if (providerId === "anthropic") return anthropicMessage(endpoint, apiKey, model, prompt, fetchImpl, timeoutMs);
+  return openAiMessage(providerId, endpoint, apiKey, model, prompt, fetchImpl, timeoutMs);
 }
 
 function displaySeat(seat: CouncilLoopSeat): string {
@@ -305,9 +306,10 @@ async function openAiMessage(
   apiKey: string,
   model: string,
   prompt: string,
-  fetchImpl: typeof fetch
+  fetchImpl: typeof fetch,
+  timeoutMs = LIVE_COUNCIL_TIMEOUT_MS
 ): Promise<string> {
-  const opened = openProviderSignal(undefined, LIVE_COUNCIL_TIMEOUT_MS);
+  const opened = openProviderSignal(undefined, timeoutMs);
   try {
     const response = await fetchImpl(`${endpoint.replace(/\/$/, "")}/chat/completions`, {
       method: "POST",
@@ -350,9 +352,10 @@ async function anthropicMessage(
   apiKey: string,
   model: string,
   prompt: string,
-  fetchImpl: typeof fetch
+  fetchImpl: typeof fetch,
+  timeoutMs = LIVE_COUNCIL_TIMEOUT_MS
 ): Promise<string> {
-  const opened = openProviderSignal(undefined, LIVE_COUNCIL_TIMEOUT_MS);
+  const opened = openProviderSignal(undefined, timeoutMs);
   try {
     const response = await fetchImpl(`${endpoint.replace(/\/$/, "")}/messages`, {
       method: "POST",

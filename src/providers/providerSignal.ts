@@ -1,4 +1,7 @@
 export const LIVE_COUNCIL_TIMEOUT_MS = 120_000;
+// The Judge is a supervisory gate and may use a slower reasoning model than the voting seats.
+// Keep its longer deadline isolated so ordinary seat calls retain the existing latency budget.
+export const LIVE_JUDGE_TIMEOUT_MS = 300_000;
 
 export type OpenProviderSignal = {
   signal: AbortSignal;
