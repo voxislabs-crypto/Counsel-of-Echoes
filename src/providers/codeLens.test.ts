@@ -35,10 +35,18 @@ test("code review asks for a concrete approach, a competing critique, and a verd
   assert.match(proposal, /Propose one concrete implementation/);
   assert.match(proposal, /what the other pattern gives up/);
   assert.match(proposal, /Do not invent file paths/);
+  assert.match(proposal, /trace the actual control\/data path/);
+  assert.match(proposal, /exact repository-relative path and 1-based line range/);
+  assert.match(proposal, /Separate confirmed implementation defects from conditional failure modes/);
+  assert.match(proposal, /actual trust boundary/);
+  assert.match(critique, /Verify each material claim against the supplied source/);
+  assert.match(critique, /design ambiguity/);
   assert.match(critique, /stronger implementation/);
   assert.match(critique, /does not invent an evidenceId/);
   assert.match(critique, /empty evidenceFindings array/);
   assert.match(synthesis, /competing code choices/);
+  assert.match(synthesis, /underlying behavior and causal path/);
+  assert.match(synthesis, /Keep confirmed defects separate from conditional risks/);
   assert.match(synthesis, /concrete edits/);
   assert.match(synthesis, /Do not invent another disposition/);
 });
