@@ -54,6 +54,43 @@ export async function recoverSynthesis(
         notes.push({ field: "resolutionTrace", action: "replaced model-provided trace with the host-computed authoritative trace" });
       }
       const record: Record<string, unknown> = { ...source, resolutionTrace: context.resolutionTrace };
+      const deliberation = record.deliberation && typeof record.deliberation === "object"
+        ? record.deliberation as Record<string, unknown>
+        : undefined;
+      if (deliberation) {
+        const normalizeDisposition = (value: unknown): unknown => {
+          if (typeof value !== "string") return value;
+          const normalized = value.trim().toLowerCase();
+          if (normalized === "accept") return "accepted";
+          if (normalized === "reject") return "rejected";
+          return value;
+        };
+        let normalizedEnum = false;
+        const viewpoints = Array.isArray(deliberation.viewpoints)
+          ? deliberation.viewpoints.map((item) => {
+            if (!item || typeof item !== "object") return item;
+            const viewpoint = item as Record<string, unknown>;
+            const disposition = normalizeDisposition(viewpoint.disposition);
+            if (disposition !== viewpoint.disposition) normalizedEnum = true;
+            return { ...viewpoint, disposition };
+          })
+          : deliberation.viewpoints;
+        const votes = Array.isArray(deliberation.votes)
+          ? deliberation.votes.map((item) => {
+            if (!item || typeof item !== "object") return item;
+            const vote = item as Record<string, unknown>;
+            const ballot = normalizeDisposition(vote.ballot);
+            if (ballot !== vote.ballot) normalizedEnum = true;
+            return { ...vote, ballot };
+          })
+          : deliberation.votes;
+        const winningDisposition = normalizeDisposition(deliberation.winningDisposition);
+        if (winningDisposition !== deliberation.winningDisposition) normalizedEnum = true;
+        if (normalizedEnum) {
+          record.deliberation = { ...deliberation, viewpoints, votes, winningDisposition };
+          notes.push({ field: "deliberation", action: "normalized common accept/reject shorthand to the canonical accepted/rejected enum values" });
+        }
+      }
       if (typeof record.finalAnswer === "string") {
         const normalizedFinalAnswer = record.finalAnswer.replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n").replace(/\\r/g, "\n");
         if (normalizedFinalAnswer !== record.finalAnswer) {

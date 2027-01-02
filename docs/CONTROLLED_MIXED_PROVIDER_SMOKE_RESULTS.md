@@ -43,16 +43,17 @@
 ## Remaining work
 
 - The four-provider conversational Council loop completed with OpenAI, Cloudflare, Groq, and Cohere; production OpenRouter bindings were preserved.
-- The classic proposal/critique/synthesis pipeline completed with three seats using Groq and Cohere. The synthesis Judge was Groq Qwen 3.8 27B.
-- The classic synthesis returned low confidence and misattributed one seat's quota-recovery position. Keep synthesis advisory and add source-grounded attribution validation before relying on it for implementation decisions.
-- Cloudflare GLM 4.7 Flash was successful for streaming but stalled in the classic structured-proposal path. Cohere Command A Plus also stalled when used as the classic synthesis Judge. Groq GPT-OSS synthesis failed the enum contract; Groq Qwen 3.8 completed it.
-- NVIDIA's saved credential returned HTTP 401 and is marked failed.
-- xAI model discovery returned HTTP 403 despite a saved credential; its status is failed.
-- Ollama's LAN endpoint timed out on `/api/tags`; its status is failed until the host is reachable again.
-- Anthropic remains blocked by insufficient API credits; OpenRouter's free-model daily allowance remains exhausted.
+- The classic proposal/critique/synthesis pipeline completed with OpenAI, Cohere, and Groq GPT-OSS 120B. Groq was explicitly selected as the synthesis Judge. All three proposals, all three critiques, and synthesis completed with no failed events in 22,161 ms.
+- Groq GPT-OSS 120B direct seat checks completed a proposal in 1,745 ms and a critique in 1,099 ms. This is the preferred Groq model for the controlled profile.
+- Verification after the synthesis-contract change: TypeScript build passed; the complete source suite passed 696/696; the focused provider fake-server suite passed 29/29.
+- Groq Qwen 3.8 27B exceeded the 90-second bounded critique test and was canceled. This was model-specific latency, not a Groq endpoint or credential failure.
+- The first full run with Groq GPT-OSS as synthesis Judge exposed enum drift: the model returned shorthand accept / reject where the contract requires accepted / rejected. The synthesis prompt now states the exact enum literals, and host normalization maps only those two known aliases while recording the normalization. A repeated full run with Groq as explicit Judge passed.
+- Cloudflare GLM 4.7 Flash completed proposals but stalled during one classic critique; that run was canceled at the 120-second test bound before synthesis. This is a separate Cloudflare latency issue and does not invalidate the Groq result.
+- Synthesis remains advisory: the successful run carried a host-derived provisional-evidence caveat and low confidence where source evidence was unchecked. Keep source-grounded attribution validation before relying on synthesis for implementation decisions.
+- NVIDIA saved credentials returned HTTP 401 and are marked failed; xAI model discovery returned HTTP 403; Ollama LAN endpoint timed out on /api/tags.
+- Anthropic remains blocked by insufficient API credits; OpenRouter free-model daily allowance remains exhausted.
 
-The next engineering gate is synthesis quality and model qualification, not adding more provider IDs. Do not change production seat bindings or enable autonomy without separate approval.
-
+The Groq seat is now qualified for the controlled mixed-provider profile using openai/gpt-oss-120b, including explicit synthesis-Judge operation. The production bindings remain unchanged. Do not enable autonomy or alter saved production assignments without separate approval.
 
 ## Anthropic diagnostic follow-up
 

@@ -173,6 +173,8 @@ export class LiveProvider implements CouncilProvider {
       "You receive typed proposals, critiques, and a precomputed resolution trace.",
       "Return JSON only.",
       "Do not wrap JSON in markdown.",
+      "Use exact enum literals only: every viewpoint disposition, every vote ballot, and winningDisposition must be exactly accepted, monitor, or rejected. Never use shorthand accept or reject, and never substitute approved or declined.",
+      "agreementState must be exactly full-agreement or disagreement.",
       "Respect this contract: each claim disposition must remain accepted, monitor, or rejected.",
       "Always include individual viewpoints before the final decision.",
       "If viewpoints disagree, trigger a majority decision using a 2-of-3 rule (or majority of active seats).",

@@ -331,6 +331,24 @@ test("live synthesis repairs invalid deliberation and records bounded host norma
     assert.equal(rejected.confidenceBand, "low");
     assert.equal(rejected.finalAnswer.includes("No claims accepted"), true);
     assert.equal(rejected.nextActions.some((item) => item.includes("Reassess rejected claims")), true);
+    const aliasDeliberation = {
+      ...repairedDeliberation,
+      viewpoints: repairedDeliberation.viewpoints.map((item, index) => ({ ...item, disposition: index === 1 ? "reject" : "accept" })),
+      votes: repairedDeliberation.votes.map((item, index) => ({ ...item, ballot: index === 1 ? "reject" : "accept" })),
+      winningDisposition: "accept"
+    };
+    const aliasNormalizations: string[] = [];
+    const normalizedAliases = await recoverSynthesis(
+      "judge",
+      "test-model",
+      { ...firstSynthesis, deliberation: aliasDeliberation },
+      { resolutionTrace, onTrace: (trace) => aliasNormalizations.push(...trace.normalizations.map((note) => note.field)) },
+      async () => { throw new Error("known enum aliases should normalize without another provider call"); }
+    );
+    assert.deepEqual(normalizedAliases.deliberation.viewpoints.map((item) => item.disposition), ["accepted", "rejected"]);
+    assert.deepEqual(normalizedAliases.deliberation.votes.map((item) => item.ballot), ["accepted", "rejected"]);
+    assert.equal(normalizedAliases.deliberation.winningDisposition, "accepted");
+    assert.equal(aliasNormalizations.includes("deliberation"), true);
   } finally {
     await server.close();
   }
