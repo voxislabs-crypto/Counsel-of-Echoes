@@ -190,3 +190,24 @@ Implementation order:
 6. Expand to multi-file Project Execution Graph planning only after the single-file loop is reliable.
 
 This workstream extends the existing Project Execution Graph and Blackboard architecture; it does not create a parallel self-modifying agent. Keep production autonomy disabled, keep policy/credentials/`.env` out of source inspection, and preserve the distinction between proposal approval, execution authorization, and milestone acceptance. Federation remains deferred.
+
+
+
+## General-Purpose Build and Delivery Platform (2027-01-02)
+
+**Strategic objective:** CoE must ultimately be able to take an ordinary-language request, understand what kind of work is required, clarify scope and constraints, coordinate the three seats under task-appropriate responsibilities, compile an executable plan, produce the requested deliverable, verify it, and—when supported by authorized adapters—deliver a running service. This is broader than self-improvement and is not limited to software.
+
+The full target and staged architecture are documented in [General-Purpose Build and Delivery Platform](docs/intelligence-orchestration/COE_COLLABORATION_AND_SCOPE_ROADMAP.md#general-purpose-build-and-delivery-platform-2027-01-02).
+
+Key software delivery layers still to build:
+1. Natural-language intake and reliable scope-to-Project-Execution-Graph planning.
+2. Bounded workspace workbench and Forge execution adapters for actual file edits, commands, builds, tests, and packaging.
+3. Hash-bound verification, bounded repair iterations, checkpointing, and interruption recovery.
+4. Preview deployment adapter, health checks, logs, artifact provenance, and rollback.
+5. Separately gated production promotion and operational monitoring.
+6. Domain-specific adapters beyond software, each with its own evidence and validation contracts.
+7. Federation only after one instance can reliably complete and recover the full plan → execute → verify → deliver loop.
+
+**Next sequencing:** finish the self-review foundation first; then prove a small "build me an application" vertical slice with a real working project, automated build/tests, hash-bound evidence, and human acceptance. Add preview deployment only after that. Production deployment and cross-domain execution remain separate later milestones.
+
+The human trust layer is permanent: plan approval, execution authorization, milestone acceptance, and production promotion remain distinct. Judge evaluates and coordinates; Forge executes through bounded authority; neither seat consensus nor a green build silently grants production authority.

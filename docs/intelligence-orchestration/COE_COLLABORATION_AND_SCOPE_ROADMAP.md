@@ -443,3 +443,100 @@ Federation and multi-instance coordination remain deferred until one instance ca
 7. **Broader self-architecture planning:** only after repeatable successful end-to-end exercises, expand to multi-file graphs and staged engineering workflows.
 
 The first implementation target is the smallest read-only single-file vertical slice after the current Blackboard/Project Execution Graph baseline is reconciled against the live source tree. This plan records intended sequencing; it does not authorize source changes, Forge arming, patch application, policy activation, or federation.
+
+
+
+## General-Purpose Build and Delivery Platform (2027-01-02)
+
+**Status: Strategic target and staged roadmap; this entry does not authorize execution, deployment, or changes to autonomy policy.** The self-referential code-review loop above is a foundational capability, not the final product objective. CoE is intended to become a general-purpose collaborative production system: given a human request, it should understand the work domain, clarify intent and constraints, design an appropriate solution, coordinate specialist reasoning, produce concrete deliverables, verify them, and—where the required execution and deployment adapters exist—deliver a running result. This applies to software and to other knowledge-work domains whose outputs can be safely represented, evaluated, and produced with available tools.
+
+### Desired user experience
+
+A user can ask CoE to build, create, research, analyze, design, or improve something without first knowing the internal task decomposition. CoE should:
+
+1. Interpret the request and identify the domain, desired outcome, users, constraints, inputs, and definition of done.
+2. Ask focused clarification questions where missing information materially affects scope or safety; otherwise state reasonable assumptions for confirmation.
+3. Produce a structured scope and options, including tradeoffs, cost/resource implications, dependencies, risks, and what cannot yet be done.
+4. Convene the Council with work-appropriate responsibilities. Architect, Contrarian, and Catalyst remain deliberative seats, not permanently fixed job titles; each can adopt a task-specific attention lens or mandate. Judge coordinates the interaction, checks completeness and evidence, and presents the consolidated decision to the human.
+5. Compile the approved scope into a typed, dependency-aware Project Execution Graph with concrete deliverables, task owners/adapters, acceptance criteria, budgets, and checkpoints.
+6. Execute only through authorized capability adapters with bounded permissions and observable progress.
+7. Verify outputs against objective acceptance criteria, report failures and uncertainty honestly, and request human decisions when constraints or tradeoffs require them.
+8. Present the completed artifact or running service, with provenance, test/validation evidence, operational status, and a rollback or recovery route where applicable.
+
+The system must distinguish a proposal, an approved plan, an execution authorization, a completed task, a verified artifact, and an accepted deliverable. These states are not interchangeable.
+
+### Domain and seat adaptability
+
+Do not hard-code CoE as a software-only coding agent. The orchestrator should classify the work and select appropriate task contracts and adapters. Examples include:
+
+- **Software engineering:** requirements, architecture, source changes, tests, builds, packaging, deployment, monitoring, and rollback.
+- **Research and analysis:** source discovery, evidence appraisal, synthesis, reproducible analysis, and reports.
+- **Design and planning:** alternatives, specifications, prototypes, evaluation criteria, and production-ready artifacts.
+- **Operational and creative work:** plans, recipes, content, workflows, and other deliverables derived from user-provided constraints and verifiable references.
+
+Seats should reason from the relevant domain context and their assigned responsibility. They do not need identical responsibilities in every task; the Council should assign and explain roles based on the work. Cross-seat challenge and independent review remain available. Domain-specific competence must be evidenced rather than assumed, and the system must disclose when an output requires external expertise, physical testing, regulated review, or capabilities it does not possess.
+
+### Software build-to-running-service capability
+
+A Vercel-like experience requires a complete, provenance-bound delivery path, not just a planner or code generator. The following capabilities must be developed as distinct, testable layers:
+
+**A. Intent-to-specification and planning**
+- Reliable natural-language intake, scope clarification, assumption tracking, and definition-of-done generation.
+- Convert a confirmed scope into a typed Project Execution Graph without requiring the user to manually convene a full planning session.
+- Include task dependencies, work products, responsible seat/adapter, acceptance tests, resource ceilings, and human decision points.
+- Show options and explain tradeoffs before asking for plan approval.
+
+**B. Workbench and bounded workspace execution**
+- Provide a controlled workspace abstraction with explicit repository/project roots, read/write allowlists, path traversal and symlink protections, resource/time/attempt budgets, and auditable leases.
+- Convert graph tasks into executable work items: inspect, create/edit files, run commands, install approved dependencies, build, test, package, and document.
+- Keep Forge as the separate execution authority. A graph approval is not an execution grant; execution requires the distinct human authorization already specified.
+- Support checkpointing, interruption recovery, idempotent task resumption, and preservation of uncommitted work.
+- Do not grant a model unrestricted shell, filesystem, network, credential, or deployment access.
+
+**C. Verification and quality gates**
+- Bind every build and test result to the exact source/workspace revision and produced artifact hashes.
+- Run deterministic checks where possible: type checks, lint, unit/integration tests, security scans, dependency/license checks, and application-specific acceptance tests.
+- Have the Council review evidence and explain failures, but do not treat consensus or Judge approval as a substitute for executable tests.
+- Fail closed when required checks are absent, stale, inconclusive, or tied to a different artifact.
+- Support bounded repair iterations with explicit attempt budgets; return to the human when the budget is exhausted or a material scope change is needed.
+
+**D. Preview, deployment, and operations**
+- Add deployment adapters for selected targets (for example, a Vercel adapter for supported web applications), rather than assuming one platform fits every output.
+- Support build artifacts, preview deployments, environment/configuration validation, health checks, logs, and observable deployment status.
+- Keep secrets out of model context and source evidence. Use scoped secret references and provider-native authorization rather than exposing secret values.
+- Separate preview from production promotion. Production deployment requires its own explicit authorization and acceptance gate.
+- Record deployment IDs, source/artifact hashes, environment identity, health evidence, and promotion/rollback events.
+- Provide rollback to a previously verified deployment and a recovery path when deployment or health checks fail.
+
+**E. Operational control plane**
+- Present one user-visible status view across plan, graph tasks, seat work, Forge execution, tests, artifacts, previews, deployment, and outstanding approvals.
+- Make progress, blockers, retries, resource use, provider failures, and recovery state observable.
+- Preserve RunStore as authoritative event history and Blackboard as a rebuildable projection. Every consequential action must have provenance and an attributable authorization.
+- Support cancellation and safe shutdown without losing the event history or corrupting workspace state.
+
+### Staged delivery sequence
+
+1. **Close the self-review foundation:** complete the read-only source feed, typed findings/patch proposals, hash-bound approval, and a bounded Forge application/verification exercise described in the preceding workstream.
+2. **First general build vertical slice:** select a small, non-production software project. Demonstrate natural-language intake → clarification → Council scope debate → typed execution graph → human plan approval → separate execution authorization → bounded workspace changes → automated tests/build → artifact hash → human acceptance. No deployment is required for this first proof.
+3. **Reusable workbench:** generalize the successful vertical slice into task/adapter contracts, workspace leases, resource ceilings, checkpoint/recovery, bounded repair loops, and a status projection. Prove interrupted-run recovery and failure handling before increasing autonomy.
+4. **Preview deployment:** add one deployment adapter for a selected supported target. Prove preview-only deployment, hash binding, health checks, logs, failure reporting, and rollback. Keep production promotion separately gated.
+5. **Production delivery path:** add explicit production promotion authorization, environment/secret handling, operational monitoring, and rollback acceptance. Do not equate a successful build with a healthy deployed service.
+6. **Cross-domain work adapters:** add non-software task contracts and tools incrementally, each with domain-specific evidence, validation, safety constraints, and human checkpoints. Do not assume that a software executor can safely execute physical-world or regulated work.
+7. **Federated coordination:** only after a single CoE instance can reliably plan, execute, verify, recover, and deliver bounded work should multiple CoE instances coordinate production tasks. Federation must preserve one attributable authorization chain and shared provenance across instances.
+
+### Acceptance standard for the first "build me an application" milestone
+
+The milestone is not met merely because the Council writes plausible code or agrees that a plan is sound. A human should be able to describe a small application in ordinary language; CoE should clarify scope and constraints, present a reviewable plan, and—after the separate approvals—produce a working project in a bounded workspace. The system must run its own required build and tests, report exact results tied to the artifact hash, expose the result for human review, and preserve the ability to recover or roll back. Any missing capability, failed check, or unresolved assumption must be visible rather than represented as success.
+
+### Governance invariants
+
+- Human oversight remains in the system permanently. Increased reliability may reduce routine review burden, but it does not remove the final human-level approval for consequential changes or production actions.
+- Plan approval, execution authorization, milestone acceptance, and production promotion are distinct decisions.
+- Judge coordinates and evaluates evidence; it does not become an omnipotent executor or replace domain-specific validation.
+- Seat role assignments are task-specific and explainable. No seat is treated as universally expert in every domain.
+- The execution environment is least-privilege, bounded, observable, recoverable, and fail-closed.
+- No self-rewrite of policy, credentials, approval requirements, or authorization boundaries.
+- No claims of universal capability: CoE may only promise work supported by its connected tools, domain evidence, and verified execution adapters.
+- Federation follows proven single-instance execution; it must not multiply unverified authority.
+
+This general-purpose build-and-delivery target is broader than the initial self-review milestone. The self-review loop remains the next foundation slice; the first general software build vertical slice follows it. Preview and production deployment are later, separate capabilities.
