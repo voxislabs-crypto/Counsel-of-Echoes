@@ -276,7 +276,7 @@ async function readProviderStream(
     if (!data || data === "[DONE]") return;
     try {
       const event = JSON.parse(data) as any;
-      if (event.error) throw new Error(String(event.error));
+      if (event.error) throw new Error(formatProviderStreamError(event.error));
       const token = ollama ? event.message?.content ?? "" : anthropic
         ? (event.type === "content_block_delta" ? event.delta?.text ?? "" : "")
         : event.choices?.[0]?.delta?.content ?? "";
@@ -298,6 +298,23 @@ async function readProviderStream(
   } finally {
     reader.releaseLock();
   }
+}
+
+function formatProviderStreamError(value: unknown): string {
+  if (typeof value === "string") return value.slice(0, 500);
+  if (value && typeof value === "object") {
+    const error = value as Record<string, unknown>;
+    const parts = [error.type, error.code, error.message, error.status]
+      .filter((part) => typeof part === "string" || typeof part === "number")
+      .map(String);
+    if (parts.length) return parts.join(" — ").slice(0, 500);
+    try {
+      return JSON.stringify(value).slice(0, 500);
+    } catch {
+      return "Provider returned an unreadable structured error.";
+    }
+  }
+  return String(value).slice(0, 500);
 }
 
 async function openAiMessage(

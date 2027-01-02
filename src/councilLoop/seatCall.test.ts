@@ -212,3 +212,26 @@ test("Council stream does not retry an HTTP authentication failure", async () =>
   );
   assert.equal(attempts, 1);
 });
+
+test("Council stream preserves structured provider error details instead of [object Object]", async () => {
+  const encoder = new TextEncoder();
+  const providerError = { type: "invalid_request_error", code: "model_not_available", message: "The requested model is unavailable." };
+  const fetchImpl: typeof fetch = async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: providerError })}\n\n`));
+      controller.close();
+    }
+  }), { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  const seats = speaker(fetchImpl);
+  await assert.rejects(
+    seats.stream!("model_b", "Say STREAM_OK", () => undefined, new AbortController().signal),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /invalid_request_error/);
+      assert.match(error.message, /model_not_available/);
+      assert.match(error.message, /The requested model is unavailable/);
+      assert.doesNotMatch(error.message, /\\[object Object\\]/);
+      return true;
+    }
+  );
+});
