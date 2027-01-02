@@ -349,7 +349,7 @@ The Phase 2 state/event/visibility contract is documented in [CouncilLoop Shared
 
 ## Self-Referential Code Review and Human-Gated Improvement Loop (2027-01-02)
 
-**Status: Planned workstream; no source implementation or execution authority is granted by this plan.** This workstream advances the code workspace from pasted-snippet critique to a bounded, provenance-first loop in which CoE can inspect explicitly authorized source, identify defects, propose concrete patches, and hand an exact proposal to a human for approval. It builds on the existing Blackboard/RunStore, draft-compiler, Project Execution Graph, and Forge boundaries; it must not create a parallel self-modifying agent.
+**Status: Locked next engineering milestone; implementation not yet started. This planning decision grants no source-write or execution authority.** This workstream advances the code workspace from pasted-snippet critique to a bounded, provenance-first loop in which CoE can inspect explicitly authorized source, identify defects, propose concrete patches, and hand an exact proposal to a human for approval. It builds on the existing Blackboard/RunStore, draft-compiler, Project Execution Graph, and Forge boundaries; it must not create a parallel self-modifying agent.
 
 ### Target closed loop
 
@@ -443,6 +443,16 @@ Federation and multi-instance coordination remain deferred until one instance ca
 7. **Broader self-architecture planning:** only after repeatable successful end-to-end exercises, expand to multi-file graphs and staged engineering workflows.
 
 The first implementation target is the smallest read-only single-file vertical slice after the current Blackboard/Project Execution Graph baseline is reconciled against the live source tree. This plan records intended sequencing; it does not authorize source changes, Forge arming, patch application, policy activation, or federation.
+### Baseline audit before implementation (2027-01-02)
+
+The current tree already contains reusable pieces, but not the closed loop:
+- Code Lens (`src/providers/codeLens.ts`) supplies evidence-discipline instructions for proposal, critique, and synthesis; it does not itself provide verified source access or a typed patch contract.
+- Forge investigation (`src/forge/investigate.ts`) provides read-only repository inspection with path/symlink checks and secret-name filtering. Its current behavior selects files by category and question, limits each seat to three files, and truncates excerpts; it is not yet an explicit human-authorized single-file scope and does not attach read-time SHA-256/line provenance.
+- Forge seat findings (`src/forge/seatFinding.ts`) validate basic JSON shape and cited file names, but do not yet enforce host-verified line ranges, exact source excerpts, or source hashes.
+- Forge packet/diff-review/bridge components already provide investigation, review, bounded execution integration, and separate arming controls that should be audited and reused rather than replaced.
+- Project Execution Graph draft/compiler, Blackboard, and RunStore provide relevant typed planning, durable event, and projection foundations. Their exact extension points still need a focused source audit.
+
+This is a reuse-heavy integration task, not a greenfield subsystem. The estimate should be revised after Phase 0 contract design and the focused audit of the existing Forge/graph approval paths.
 
 
 

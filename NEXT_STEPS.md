@@ -177,7 +177,7 @@ Phase 1 of the CouncilLoop Blackboard convergence plan is complete. The field-by
 
 ## Self-Referential Code Review and Human-Gated Improvement (2027-01-02)
 
-**Status: Planned; no source changes authorized by this planning entry.** The next code-workspace workstream is the provenance-first self-review loop documented in [Self-Referential Code Review and Human-Gated Improvement Loop](docs/intelligence-orchestration/COE_COLLABORATION_AND_SCOPE_ROADMAP.md#self-referential-code-review-and-human-gated-improvement-loop-2027-01-02).
+**Status: Locked next engineering milestone; implementation not yet started. This planning entry does not authorize source changes or execution.** The next code-workspace workstream is the provenance-first self-review loop documented in [Self-Referential Code Review and Human-Gated Improvement Loop](docs/intelligence-orchestration/COE_COLLABORATION_AND_SCOPE_ROADMAP.md#self-referential-code-review-and-human-gated-improvement-loop-2027-01-02).
 
 Target: explicitly authorize a bounded source scope → read exact source with SHA-256 → have all three seats produce evidence-backed findings and patch proposals → host-compile and persist the proposal → human reviews the exact draft hash → separate execution authorization through the existing armed Forge path → verify, record artifact hashes, and preserve rollback.
 
