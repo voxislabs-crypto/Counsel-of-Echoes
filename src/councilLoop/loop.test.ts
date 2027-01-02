@@ -523,8 +523,10 @@ test("distilled moves land on the blackboard and the model transcript is the cur
   assert.equal(board[0]?.seat, "user");
   assert.match(board[0]?.text ?? "", /cost/);
   assert.ok(board.some((entry) => entry.text.includes("Opening from model_a")));
+  assert.ok(board.some((entry) => entry.text.includes("Authoritative provider-call telemetry")));
   assert.equal(board.some((entry) => entry.text.includes("Private bid reason.")), false);
-  assert.equal(board.some((entry) => entry.seat === "judge"), false);
+  assert.ok(board.some((entry) => entry.seat === "judge" && entry.text.includes("Authoritative provider-call telemetry")));
+  assert.equal(board.some((entry) => entry.seat === "judge" && !entry.text.includes("Authoritative provider-call telemetry")), false);
   assert.ok((loop.snapshot().judgeNotes ?? []).some((note) => note.includes("glossed")));
   assert.match(loop.scratch.model_a ?? "", /Stance/);
   assert.equal(loop.theatrics.seats.judge?.label, "Scoring.");

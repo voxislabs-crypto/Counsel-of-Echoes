@@ -167,6 +167,7 @@ export class CouncilLoop {
     await this.project({ seat: "user", text: this.question, references: ["question"] });
     await this.persistCheckpoint();
     await this.openings();
+    await this.projectProviderTelemetrySummary();
     await this.persistCheckpoint();
     if (this.status !== "running") return;
     await this.waitOutAside();
@@ -174,6 +175,7 @@ export class CouncilLoop {
     // The Judge must see the first real bid set, not an empty pre-debate state.
     this.pendingBids = await this.collectBids(councilLoopSeats);
     if (this.status !== "running") return;
+    await this.projectProviderTelemetrySummary();
     await this.observeJudge();
     await this.advance();
   }
@@ -268,6 +270,7 @@ export class CouncilLoop {
       // The user message clears the round and every outstanding bid.
       // All three seats bid again against the blackboard and this message.
       this.pendingBids = await this.collectBids(councilLoopSeats);
+      await this.projectProviderTelemetrySummary();
       await this.observeJudge();
       await this.persistCheckpoint();
       if (this.status !== "running") return;
@@ -470,6 +473,7 @@ export class CouncilLoop {
       const bidEpoch = this.debateEpoch;
       const bids = await this.collectBids(bidders);
       this.pendingBids = bids;
+      await this.projectProviderTelemetrySummary();
       await this.observeJudge();
       if (this.status !== "running") return;
       if (this.readMode() === "conversing" || this.releasing) {
@@ -590,6 +594,7 @@ export class CouncilLoop {
         throw error;
       }
       await recordJudgeCall("completed", { outputChars: raw.length });
+      await this.projectProviderTelemetrySummary();
       const handoff = parseJudgeHandoff(raw);
       const note = (handoff.speech || handoff.decision?.reason || handoff.inject)
         .split(/\r?\n/).map((line) => line.trim()).filter(Boolean).slice(0, 2).join(" ").slice(0, 500);
@@ -746,6 +751,25 @@ export class CouncilLoop {
     }
     if (prompt.includes("Submit a bid only.")) parseBid(raw, seat);
     else parseStance(raw);
+  }
+
+  private async projectProviderTelemetrySummary(): Promise<void> {
+    const latest = new Map<string, ProviderCallTelemetry>();
+    for (const call of this.providerCallTelemetry) {
+      latest.delete(call.callId);
+      latest.set(call.callId, call);
+    }
+    const calls = [...latest.values()];
+    if (!calls.length) return;
+    const completed = calls.filter((call) => call.status === "completed").length;
+    const failed = calls.filter((call) => call.status === "failed" || call.status === "interrupted").length;
+    const inFlight = calls.filter((call) => call.status === "started").length;
+    const recent = calls.slice(-12).map((call) => `${call.seatId}: ${call.providerId}/${call.modelId} ${call.status}${call.durationMs === null ? "" : ` in ${call.durationMs}ms`}${call.errorCode ? ` (${call.errorCode})` : ""}`).join("\n");
+    await this.project({
+      seat: "judge",
+      text: `Authoritative provider-call telemetry (latest record per call): ${calls.length} calls; completed=${completed}; failed=${failed}; inFlight=${inFlight}.\nRecent calls:\n${recent}\nThis evidence establishes provider-call outcomes only; it does not by itself establish seat-turn completion, run completion, or MVP acceptance.`,
+      references: ["provider-call-telemetry"]
+    });
   }
 
   private async project(entry: { seat: string; text: string; references: string[] }): Promise<void> {

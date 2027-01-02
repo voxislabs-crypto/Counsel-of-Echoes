@@ -30,6 +30,8 @@ test("the initial Judge observation receives real bids and recorded provider tel
   assert.match(initialJudgePrompt, /model_b: extend/);
   assert.match(initialJudgePrompt, /model_c: extend/);
   assert.match(initialJudgePrompt, /RECORDED PROVIDER CALL TELEMETRY/);
+  assert.match(initialJudgePrompt, /BOUNDED STOPPING RULE/);
+  assert.ok(loop.blackboard.some((entry) => entry.text.includes("completed=6; failed=0; inFlight=0")));
   assert.match(initialJudgePrompt, /architect \| unresolved\/unresolved \| completed/);
   assert.match(initialJudgePrompt, /contrarian \| unresolved\/unresolved \| completed/);
   assert.match(initialJudgePrompt, /catalyst \| unresolved\/unresolved \| completed/);
@@ -116,7 +118,8 @@ test("a Judge failure is terminal and does not silently release the seats", asyn
   loop.receiveUser("Can you expand on that?");
   await until(() => loop.status === "error");
   assert.equal(loop.judgeMode, "observing");
-  assert.equal(loop.snapshot().blackboard?.some((entry) => entry.seat === "judge"), false);
+  assert.ok(loop.snapshot().blackboard?.some((entry) => entry.seat === "judge" && entry.text.includes("Authoritative provider-call telemetry")));
+  assert.equal(loop.snapshot().blackboard?.some((entry) => entry.seat === "judge" && !entry.text.includes("Authoritative provider-call telemetry")), false);
   assert.match(loop.error ?? "", /Mandatory Judge supervisory conversation failed/);
 });
 
