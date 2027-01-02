@@ -2,17 +2,24 @@ import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import { agentProfiles, type AgentId } from "../core/agents.js";
-import type { ProviderId } from "./registry.js";
+import { providerIds, type ProviderId } from "./registry.js";
 
 export const councilSeatIds = ["gpt", "claude", "grok"] as const satisfies readonly AgentId[];
 
 /** The Judge is a mandatory supervisory seat with a provider binding; it is not a voting seat. */
 export type AssignableSeatId = (typeof councilSeatIds)[number] | "judge";
 
+export type SeatBindingFallback = {
+  providerId: ProviderId;
+  modelId: string;
+};
+
 export type SeatBinding = {
   seatId: AssignableSeatId;
   providerId: ProviderId;
   modelId: string;
+  /** Optional one-shot failover target. Honored for the Judge seat only. */
+  fallback?: SeatBindingFallback;
 };
 
 export type SeatDescriptor = {
@@ -76,7 +83,7 @@ export class SeatBindingStore {
       ...voting,
       {
         seatId: "judge",
-        role: "Supervisory and public-facing intelligence. Coordinates deliberation and recommends validated workflow transitions; never votes.",
+        role: "Liaison and boundary monitor; non-voting. Keeps seats on-point and surfaces decisions to the user.",
         competency: ["global_context", "human_mediation", "deliberation_orchestration", "workflow_selection", "handoff"],
         modelBinding: this.bindings.find((binding) => binding.seatId === "judge")
       }
@@ -84,7 +91,9 @@ export class SeatBindingStore {
   }
 
   getBindings(): SeatBinding[] {
-    return this.bindings.map((binding) => ({ ...binding }));
+    return this.bindings.map((binding) => binding.fallback
+      ? { ...binding, fallback: { ...binding.fallback } }
+      : { ...binding });
   }
 
   async save(bindings: SeatBinding[]): Promise<void> {
@@ -122,6 +131,7 @@ export class SeatBindingStore {
 }
 
 const assignableSeatIds = new Set<string>([...councilSeatIds, "judge"]);
+const assignableProviderIds = new Set<string>(providerIds);
 
 const seatCompetencies: Record<(typeof councilSeatIds)[number], string[]> = {
   gpt: ["planning", "reasoning", "structured output"],
@@ -136,17 +146,32 @@ function parseBindings(value: unknown): SeatBinding[] {
     if (!item || typeof item !== "object") throw new Error("Each seat binding must be an object.");
     const binding = item as Record<string, unknown>;
     if (!assignableSeatIds.has(String(binding.seatId))
-      || !["openai", "anthropic", "xai", "groq", "nvidia", "openrouter", "cohere", "cloudflare", "ollama"].includes(String(binding.providerId))
+      || !assignableProviderIds.has(String(binding.providerId))
       || typeof binding.modelId !== "string" || !binding.modelId.trim() || binding.modelId.length > 200) {
       throw new Error("A seat binding has an invalid seat, provider, or model.");
     }
     if (seen.has(binding.seatId as string)) throw new Error("Each Council seat can only have one model assignment.");
     seen.add(binding.seatId as string);
-    return {
+    const normalized: SeatBinding = {
       seatId: binding.seatId as SeatBinding["seatId"],
       providerId: binding.providerId as ProviderId,
       modelId: binding.modelId.trim()
     };
+    if (binding.fallback !== undefined) {
+      if (!binding.fallback || typeof binding.fallback !== "object") {
+        throw new Error("A seat binding fallback has an invalid provider or model.");
+      }
+      const fallback = binding.fallback as Record<string, unknown>;
+      if (!assignableProviderIds.has(String(fallback.providerId))
+        || typeof fallback.modelId !== "string" || !fallback.modelId.trim() || fallback.modelId.length > 200) {
+        throw new Error("A seat binding fallback has an invalid provider or model.");
+      }
+      normalized.fallback = {
+        providerId: fallback.providerId as ProviderId,
+        modelId: fallback.modelId.trim()
+      };
+    }
+    return normalized;
   });
 }
 

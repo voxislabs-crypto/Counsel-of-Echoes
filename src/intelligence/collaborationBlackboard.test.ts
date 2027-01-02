@@ -379,7 +379,8 @@ test("private seat notes and Judge audit records stay out of public event replay
           branchObjective: null,
           workflow: null,
           workflowObjective: null,
-          requiresUserConfirmation: true
+          requiresUserConfirmation: true,
+          evidence: { turnIds: [], providerCallIds: [], hostFactsUsed: false }
         },
         source: "deliberation_observer",
         recordedAt: now

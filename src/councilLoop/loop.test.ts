@@ -301,7 +301,8 @@ test("a restarted host restores the latest durable Council checkpoint as a pause
         branchObjective: null,
         workflow: null,
         workflowObjective: null,
-        requiresUserConfirmation: true
+        requiresUserConfirmation: true,
+        evidence: { turnIds: [], providerCallIds: [], hostFactsUsed: false }
       }
     };
     await firstStore.setStatus(run.runId, "running");
@@ -525,7 +526,9 @@ test("distilled moves land on the blackboard and the model transcript is the cur
   assert.ok(board.some((entry) => entry.text.includes("Opening from model_a")));
   assert.ok(board.some((entry) => entry.text.includes("Authoritative provider-call telemetry")));
   assert.equal(board.some((entry) => entry.text.includes("Private bid reason.")), false);
-  assert.ok(board.some((entry) => entry.seat === "judge" && entry.text.includes("Authoritative provider-call telemetry")));
+  assert.ok(board.some((entry) => entry.seat === "host" && entry.text.includes("Authoritative provider-call telemetry")));
+  assert.equal(board.filter((entry) => entry.references.includes("provider-call-telemetry")).length, 1);
+  assert.equal(board.some((entry) => entry.seat === "judge" && entry.text.includes("Authoritative provider-call telemetry")), false);
   assert.equal(board.some((entry) => entry.seat === "judge" && !entry.text.includes("Authoritative provider-call telemetry")), false);
   assert.ok((loop.snapshot().judgeNotes ?? []).some((note) => note.includes("glossed")));
   assert.match(loop.scratch.model_a ?? "", /Stance/);

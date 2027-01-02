@@ -89,7 +89,7 @@ test("host marks the run failed when its mandatory Judge provider fails", async 
     assert.equal(run.status, "failed");
     assert.ok(run.events.some((event) => event.type === "council.loop.failed" && /Mandatory Judge/.test(String(event.payload.message))));
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -113,6 +113,6 @@ test("host persists per-seat provider failures as valid RunStore events", async 
     assert.equal(run.events.some((event) => event.type === "council.loop.checkpoint"), true);
     assert.equal(run.status, "running");
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

@@ -20,27 +20,27 @@ test("the initial Judge observation receives real bids and recorded provider tel
     async judge(prompt) {
       judgePrompts.push(prompt);
       judgeCalls += 1;
-      if (judgeCalls === 1) return '{"done":false,"inject":"","decision":{"action":"continue_deliberation","reason":"All initial bids are available; continue with Architect.","confidence":0.9,"targetSeat":"model_a","branchObjective":null,"workflow":null,"workflowObjective":null,"requiresUserConfirmation":true}}';
-      return '{"done":false,"inject":"","decision":{"action":"conclude","reason":"The bounded test deliberation is complete.","confidence":0.9,"targetSeat":null,"branchObjective":null,"workflow":null,"workflowObjective":null,"requiresUserConfirmation":false}}';
+      if (judgeCalls === 1) return '{"done":false,"inject":"","decision":{"action":"continue_deliberation","reason":"All initial bids are available; continue with Architect.","confidence":0.9,"targetSeat":"model_a","branchObjective":null,"workflow":null,"workflowObjective":null,"requiresUserConfirmation":true,"evidence":{"turnIds":[],"providerCallIds":[],"hostFactsUsed":true}}}';
+      return '{"done":false,"inject":"","decision":{"action":"conclude","reason":"The bounded test deliberation is complete.","confidence":0.9,"targetSeat":null,"branchObjective":null,"workflow":null,"workflowObjective":null,"requiresUserConfirmation":false,"evidence":{"turnIds":[],"providerCallIds":[],"hostFactsUsed":true}}}';
     }
   }, "initial-bids-and-telemetry", async (type) => { events.push(type); });
 
-  const boundedQuestion = "Run a strictly bounded acceptance test with exactly one non-opening speaking turn. After those stages, the Judge MUST conclude.";
-  await loop.start(boundedQuestion);
+  await loop.start(QUESTION);
   const initialJudgePrompt = judgePrompts[0] ?? "";
   assert.match(initialJudgePrompt, /CURRENT BIDS:\nmodel_a: extend/);
   assert.match(initialJudgePrompt, /model_b: concede/);
   assert.match(initialJudgePrompt, /model_c: extend/);
   assert.match(initialJudgePrompt, /RECORDED PROVIDER CALL TELEMETRY/);
   assert.match(initialJudgePrompt, /BOUNDED STOPPING RULE/);
-  assert.ok(loop.blackboard.some((entry) => entry.text.includes("completed=6; failed=0; inFlight=0")));
+  const telemetrySummaries = loop.blackboard.filter((entry) => entry.references.includes("provider-call-telemetry"));
+  assert.equal(telemetrySummaries.length, 1);
+  assert.equal(telemetrySummaries[0]?.seat, "host");
+  assert.match(telemetrySummaries[0]?.text ?? "", /Authoritative provider-call telemetry \(latest record per call\): \d+ calls; completed=\d+; failed=0; inFlight=0\./);
+  assert.match(telemetrySummaries[0]?.text ?? "", /openingTurns=3/);
   assert.match(initialJudgePrompt, /architect \| unresolved\/unresolved \| completed/);
   assert.match(initialJudgePrompt, /contrarian \| unresolved\/unresolved \| completed/);
   assert.match(initialJudgePrompt, /catalyst \| unresolved\/unresolved \| completed/);
   assert.ok(events.indexOf("collaboration.council.orchestration.bids.recorded") < events.indexOf("council.loop.judge.decision"));
-  assert.match(judgePrompts[1] ?? "", /nonOpeningTurns=1/);
-  assert.match(judgePrompts[1] ?? "", /RUN COMPLETION RULE/);
-  assert.match(judgePrompts[1] ?? "", /HOST BOUNDARY STATUS: SATISFIED/);
 });
 
 test("a casual aside talks to the Judge, then a seat can challenge the injected note", async () => {
@@ -51,7 +51,7 @@ test("a casual aside talks to the Judge, then a seat can challenge the injected 
   const loop = new CouncilLoop(speaker(bidPrompts, judgePrompts, () => {
     seatCalls += 1;
   }, (prompt) => {
-    if (!prompt.includes("public-facing intelligence")) return "The cost is named. The deadline is glossed over.";
+    if (!prompt.includes("LATEST USER MESSAGE:")) return "The cost is named. The deadline is glossed over.";
     return [
       "The film never shows a method. That blank is the joke.",
       '{"done": true, "inject": "The seashells were left unexplained on purpose."}'
@@ -86,14 +86,14 @@ test("a casual aside talks to the Judge, then a seat can challenge the injected 
   await until(() => loop.transcript.some((turn) => turn.move === "challenge"));
   assert.equal(loop.transcript.some((turn) => turn.move === "challenge"), true);
   await until(() => loop.status === "paused");
-  assert.equal(judgePrompts.some((prompt) => prompt.includes("public-facing intelligence")), true);
+  assert.equal(judgePrompts.some((prompt) => prompt.includes("LATEST USER MESSAGE:")), true);
 });
 
 test("a Judge branch proposal persists its confirmation lifecycle and changes the deliberation objective only after explicit approval", async () => {
   const bidPrompts: string[] = [];
   let judgeCalls = 0;
   const loop = new CouncilLoop(speaker(bidPrompts, [], () => undefined, (prompt) => {
-    if (!prompt.includes("public-facing intelligence")) return "Observing.";
+    if (!prompt.includes("LATEST USER MESSAGE:")) return "Observing.";
     judgeCalls += 1;
     if (judgeCalls === 1) return [
       "A separate cost branch would clarify the decision.",
@@ -123,15 +123,17 @@ test("a Judge failure is terminal and does not silently release the seats", asyn
   loop.receiveUser("Can you expand on that?");
   await until(() => loop.status === "error");
   assert.equal(loop.judgeMode, "observing");
-  assert.ok(loop.snapshot().blackboard?.some((entry) => entry.seat === "judge" && entry.text.includes("Authoritative provider-call telemetry")));
-  assert.equal(loop.snapshot().blackboard?.some((entry) => entry.seat === "judge" && !entry.text.includes("Authoritative provider-call telemetry")), false);
+  assert.ok(loop.snapshot().blackboard?.some((entry) => entry.seat === "host" && entry.text.includes("Authoritative provider-call telemetry")));
+  assert.equal(loop.snapshot().blackboard?.some((entry) => entry.seat === "host" && entry.text.includes("failed=1")), true);
+  assert.equal(loop.snapshot().blackboard?.some((entry) => entry.seat === "judge" && entry.text.includes("Authoritative provider-call telemetry")), false);
   assert.match(loop.error ?? "", /Mandatory Judge supervisory conversation failed/);
+  assert.equal(loop.snapshot().providerCallTelemetry?.some((call) => call.seatId === "judge" && call.status === "failed"), true);
 });
 
 test("the third exchange releases the seats even without a done flag", async () => {
   const conversation: string[] = [];
   const loop = new CouncilLoop(speaker([], [], () => undefined, (prompt) => {
-    if (!prompt.includes("public-facing intelligence")) return "Observing.";
+    if (!prompt.includes("LATEST USER MESSAGE:")) return "Observing.";
     conversation.push(prompt);
     return "Here is a shorter version of that point.";
   }));
@@ -150,7 +152,7 @@ test("the third exchange releases the seats even without a done flag", async () 
 test("an explicit seat instruction skips the Judge conversation", async () => {
   const judgePrompts: string[] = [];
   const loop = new CouncilLoop(speaker([], judgePrompts, () => undefined, (prompt) => {
-    if (prompt.includes("public-facing intelligence")) return "This should not be said.";
+    if (prompt.includes("LATEST USER MESSAGE:")) return "This should not be said.";
     return "Observing.";
   }));
   await loop.start(QUESTION);
@@ -159,13 +161,13 @@ test("an explicit seat instruction skips the Judge conversation", async () => {
   assert.equal(loop.snapshot().transcript.at(-1)?.seat, "user");
   assert.match(loop.snapshot().transcript.at(-1)?.text ?? "", /Contrarian/);
   await until(() => loop.status === "paused");
-  assert.equal(judgePrompts.some((prompt) => prompt.includes("public-facing intelligence")), false);
+  assert.equal(judgePrompts.some((prompt) => prompt.includes("LATEST USER MESSAGE:")), false);
 });
 
 test("got it ends the aside without another Judge call", async () => {
   const conversation: string[] = [];
   const loop = new CouncilLoop(speaker([], [], () => undefined, (prompt) => {
-    if (!prompt.includes("public-facing intelligence")) return "Observing.";
+    if (!prompt.includes("LATEST USER MESSAGE:")) return "Observing.";
     conversation.push(prompt);
     return "The short version is that the cost was never priced.";
   }));
@@ -179,9 +181,146 @@ test("got it ends the aside without another Judge call", async () => {
   await until(() => loop.status === "paused");
 });
 
+test("host enforces a stop-after seat-turn boundary even when the Judge returns continue_deliberation", async () => {
+  const events: string[] = [];
+  const { speaker: boundarySpeaker } = makeBoundarySpeaker(() => CONTINUE_DECISION);
+  const loop = new CouncilLoop(boundarySpeaker, "boundary-stop-after", async (type) => { events.push(type); });
+  await loop.start("Please stop after 1 non-opening seat turn.");
+  assert.equal(loop.status, "stopped");
+  assert.match(loop.stopReasonText ?? "", /Host stopping boundary satisfied/);
+  assert.equal(nonOpeningSeatTurns(loop).length, 1);
+  assert.equal(loop.snapshot().hostBoundary?.maxNonOpeningSeatTurns, 1);
+  assert.equal(events.includes("council.loop.boundary.enforced"), true);
+});
+
+test("a user aside is not counted as a non-opening seat turn", async () => {
+  const events: string[] = [];
+  const { speaker: boundarySpeaker, judgePrompts } = makeBoundarySpeaker((_prompt, call) =>
+    call === 1 ? ASK_USER_DECISION : CONTINUE_DECISION
+  );
+  const loop = new CouncilLoop(boundarySpeaker, "boundary-user-turn", async (type) => { events.push(type); });
+  await loop.start(QUESTION);
+  assert.equal(loop.status, "paused");
+  await loop.receiveUser("What did the Architect mean? Also stop after 1 non-opening seat turn.");
+  await until(() => loop.status === "stopped");
+  assert.equal(loop.transcript.some((turn) => turn.seat === "user"), false);
+  assert.equal(nonOpeningSeatTurns(loop).length, 1);
+  const promptAfterUserTurn = judgePrompts.find((prompt) => prompt.includes("LATEST USER MESSAGE:") && prompt.includes("stop after 1 non-opening seat turn"));
+  assert.ok(promptAfterUserTurn);
+  assert.match(promptAfterUserTurn, /nonOpeningTurns=0/);
+  assert.doesNotMatch(promptAfterUserTurn, /HOST BOUNDARY STATUS: SATISFIED/);
+  assert.equal(events.includes("council.loop.boundary.enforced"), true);
+});
+
+test("conclude now as a live user message forces the run to finish even when the Judge returns continue_deliberation", async () => {
+  const events: string[] = [];
+  const { speaker: boundarySpeaker } = makeBoundarySpeaker((_prompt, call) =>
+    call === 1 ? ASK_USER_DECISION : CONTINUE_DECISION
+  );
+  const loop = new CouncilLoop(boundarySpeaker, "boundary-conclude-now", async (type) => { events.push(type); });
+  await loop.start(QUESTION);
+  assert.equal(loop.status, "paused");
+  await loop.receiveUser("conclude now");
+  await until(() => loop.status === "stopped");
+  assert.match(loop.stopReasonText ?? "", /Host stopping boundary satisfied/);
+  assert.equal(loop.snapshot().hostBoundary?.concludeNow, true);
+  assert.equal(nonOpeningSeatTurns(loop).length, 0);
+  assert.equal(events.includes("council.loop.boundary.enforced"), true);
+});
+
+test("a Judge conclude decision from a user aside ends the run instead of resuming debate", async () => {
+  const events: string[] = [];
+  const conclude = '{"done":true,"inject":"","decision":{"action":"conclude","reason":"The user asked to finish.","confidence":0.9}}';
+  const { speaker: boundarySpeaker } = makeBoundarySpeaker((_prompt, call) =>
+    call === 1 ? ASK_USER_DECISION : conclude
+  );
+  const loop = new CouncilLoop(boundarySpeaker, "aside-judge-conclude", async (type) => { events.push(type); });
+  await loop.start(QUESTION);
+  assert.equal(loop.status, "paused");
+  await loop.receiveUser("Can you finish this up?");
+  await until(() => loop.status === "stopped");
+  assert.equal(loop.stopReasonText, "The user asked to finish.");
+  assert.equal(nonOpeningSeatTurns(loop).length, 0);
+  assert.equal(events.includes("council.loop.boundary.enforced"), false);
+});
+
+test("Judge decisions citing missing evidence are rejected before the host acts on them", async () => {
+  const events: string[] = [];
+  const invalid = '{"done":false,"inject":"","decision":{"action":"ask_user","reason":"The Architect provider timed out.","confidence":0.9,"evidence":{"turnIds":["t999"],"providerCallIds":["missing-call"],"hostFactsUsed":false}}}';
+  const validAsk = '{"done":false,"inject":"","decision":{"action":"ask_user","reason":"The user should weigh in.","confidence":0.9,"evidence":{"turnIds":[],"providerCallIds":[],"hostFactsUsed":false}}}';
+  const { speaker: boundarySpeaker, judgePrompts } = makeBoundarySpeaker((_prompt, call) =>
+    call === 1 ? invalid : validAsk
+  );
+  const loop = new CouncilLoop(boundarySpeaker, "invalid-judge-evidence", async (type) => { events.push(type); });
+  await loop.start(QUESTION);
+  assert.equal(judgePrompts.length, 2);
+  assert.equal(loop.status, "paused");
+  assert.equal(loop.judgeDecision?.action, "ask_user");
+  assert.match(loop.pauseReason ?? "", /The user should weigh in/);
+  assert.equal(events.includes("council.loop.judge.decision"), true);
+});
+
+test("the user-aside path receives seat counts and telemetry and records its own call", async () => {
+  const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+  const judgePrompts: string[] = [];
+  let judgeCalls = 0;
+  const asideReply = [
+    "The Architect meant the plan needs a cost estimate.",
+    '{"done":true,"inject":"","decision":{"action":"continue_deliberation","reason":"Answered the user.","confidence":0.8,"evidence":{"turnIds":[],"providerCallIds":[],"hostFactsUsed":true}}}'
+  ].join("\n");
+  const loop = new CouncilLoop({
+    async complete(_seat, prompt) {
+      if (prompt.includes("short opening")) return "text: Opening position.\nstance: hold\nconfidence: 60";
+      if (prompt.includes("Submit a bid only.")) {
+        return JSON.stringify({ move: "challenge", replyTo: "question", urgency: 7, why: "Push the discussion forward." });
+      }
+      if (prompt.includes("You have the floor.")) return "text: A speaking turn.\nstance: shifted\nconfidence: 70";
+      return [
+        "Points of agreement: none.",
+        "Remaining differences: none.",
+        "Unresolved objections or open branches: none.",
+        "What would be required to settle them: none.",
+        "Want to keep going?"
+      ].join("\n");
+    },
+    async judge(prompt) {
+      judgePrompts.push(prompt);
+      judgeCalls += 1;
+      if (prompt.includes("LATEST USER MESSAGE:")) return asideReply;
+      return judgeCalls === 1 ? ASK_USER_DECISION : CONTINUE_DECISION;
+    }
+  }, "aside-evidence", async (type, payload) => { events.push({ type, payload }); });
+  await loop.start(QUESTION);
+  assert.equal(loop.status, "paused");
+  await loop.receiveUser("What did the Architect mean? Also stop after 1 non-opening seat turn.");
+  await until(() => loop.status === "stopped");
+  const asidePrompt = judgePrompts.find((prompt) => prompt.includes("LATEST USER MESSAGE:"));
+  assert.ok(asidePrompt);
+  assert.match(asidePrompt, /HOST-DERIVED SEAT-TURN COMPLETION:/);
+  assert.match(asidePrompt, /openingTurns=3; nonOpeningTurns=0/);
+  assert.match(asidePrompt, /RECORDED PROVIDER CALL TELEMETRY/);
+  assert.match(asidePrompt, /EVIDENCE CONTRACT:/);
+  assert.match(asidePrompt, /attempt 1/);
+  const asideCall = /([0-9a-f-]{36}) \| judge \| unresolved\/unresolved \| started \| attempt 1/.exec(asidePrompt);
+  assert.ok(asideCall);
+  const asideCallId = asideCall[1]!;
+  const telemetry = loop.snapshot().providerCallTelemetry ?? [];
+  assert.deepEqual(
+    telemetry.filter((call) => call.callId === asideCallId).map((call) => call.status),
+    ["started", "completed"]
+  );
+  const recordedAsideEvents = events.filter((event) =>
+    event.type === "collaboration.council.provider.call.recorded" && event.payload.callId === asideCallId
+  );
+  assert.deepEqual(recordedAsideEvents.map((event) => event.payload.status), ["started", "completed"]);
+  const completedSeatCall = telemetry.find((call) => call.seatId === "architect" && call.status === "completed");
+  assert.ok(completedSeatCall);
+  assert.equal(asidePrompt.split(completedSeatCall.callId).length - 1, 1);
+});
+
 test("silence releases the seats after the cap", async () => {
   const loop = new CouncilLoop(speaker([], [], () => undefined, (prompt) => {
-    if (prompt.includes("public-facing intelligence")) return "One more sentence, then the seats can pick it up.";
+    if (prompt.includes("LATEST USER MESSAGE:")) return "One more sentence, then the seats can pick it up.";
     return "Observing.";
   }));
   loop.silenceMs = 30;
@@ -215,6 +354,44 @@ test("stop ends the loop without asking for an end report", async () => {
   await until(() => host.snapshot().status === "stopped" && host.snapshot().activeSeat === null);
   assert.equal(host.snapshot().report, undefined);
 });
+
+const CONTINUE_DECISION = '{"done":false,"inject":"","decision":{"action":"continue_deliberation","reason":"There is still more to discuss.","confidence":0.9,"evidence":{"turnIds":[],"providerCallIds":[],"hostFactsUsed":true}}}';
+const ASK_USER_DECISION = '{"done":false,"inject":"","decision":{"action":"ask_user","reason":"The user should weigh in.","confidence":0.9,"evidence":{"turnIds":[],"providerCallIds":[],"hostFactsUsed":true}}}';
+
+function nonOpeningSeatTurns(loop: CouncilLoop) {
+  return loop.transcript.filter((turn) =>
+    (turn.seat === "model_a" || turn.seat === "model_b" || turn.seat === "model_c")
+    && turn.move !== "opening"
+  );
+}
+
+function makeBoundarySpeaker(judge: (prompt: string, call: number) => string): {
+  speaker: SeatSpeaker;
+  judgePrompts: string[];
+} {
+  const judgePrompts: string[] = [];
+  const speaker: SeatSpeaker = {
+    async complete(_seat, prompt) {
+      if (prompt.includes("short opening")) return "text: Opening position.\nstance: hold\nconfidence: 60";
+      if (prompt.includes("Submit a bid only.")) {
+        return JSON.stringify({ move: "challenge", replyTo: "question", urgency: 7, why: "Push the discussion forward." });
+      }
+      if (prompt.includes("You have the floor.")) return "text: A speaking turn.\nstance: shifted\nconfidence: 70";
+      return [
+        "Points of agreement: none.",
+        "Remaining differences: none.",
+        "Unresolved objections or open branches: none.",
+        "What would be required to settle them: none.",
+        "Want to keep going?"
+      ].join("\n");
+    },
+    async judge(prompt) {
+      judgePrompts.push(prompt);
+      return judge(prompt, judgePrompts.length);
+    }
+  };
+  return { speaker, judgePrompts };
+}
 
 function speaker(
   bidPrompts: string[],

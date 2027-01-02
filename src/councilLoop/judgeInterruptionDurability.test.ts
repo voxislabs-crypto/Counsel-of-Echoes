@@ -17,7 +17,7 @@ test("user interruption is checkpointed before the Judge provider is called", as
       return "Points of agreement: none.\nRemaining differences: unresolved.\nUnresolved objections or open branches: one.\nWhat would be required to settle them: clarify.\nWant to keep going?";
     },
     async judge(prompt) {
-      if (!prompt.includes("public-facing intelligence")) return "Observation only.";
+      if (!prompt.includes("LATEST USER MESSAGE:")) return "Observation only.";
       const checkpoint = [...events].reverse().find((event) => event.type === "council.loop.checkpoint");
       const snapshot = checkpoint?.payload.snapshot as {
         dialogue?: Array<{ role: string; text: string }>;

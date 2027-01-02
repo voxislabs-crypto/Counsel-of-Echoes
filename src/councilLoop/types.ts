@@ -13,6 +13,26 @@ export const seatNames: Record<string, string> = {
 
 export type CouncilLoopSeat = (typeof councilLoopSeats)[number];
 
+export const branchSources = ["judge", ...councilLoopSeats] as const;
+
+export type BranchSource = (typeof branchSources)[number];
+
+export function isBranchSource(value: unknown): value is BranchSource {
+  return typeof value === "string" && (branchSources as readonly string[]).includes(value);
+}
+
+export type BranchStatus = "pending_confirmation" | "confirmed" | "rejected";
+
+export type BranchProposal = {
+  status: BranchStatus;
+  objective: string;
+  reason: string;
+  source: BranchSource;
+};
+
+/** Stored checkpoints created before branch sources were introduced lacked source. */
+export type SnapshotBranchProposal = Omit<BranchProposal, "source"> & { source?: BranchSource };
+
 export type CouncilLoopSpeaker = CouncilLoopSeat | "user";
 
 export const bidMoves = ["extend", "branch", "challenge", "concede", "ask_user", "pass"] as const;
@@ -33,6 +53,13 @@ export type Turn = {
   replyTo: string;
   /** Urgency from the bid that won the turn. Openings use confidence / 10. */
   urgency?: number;
+};
+
+/** Host-enforced stopping boundary derived from the objective and explicit user commands. */
+export type HostBoundary = {
+  maxNonOpeningSeatTurns: number | null;
+  concludeNow: boolean;
+  source: string;
 };
 
 export type BlackboardEntry = {
@@ -83,6 +110,8 @@ export type ProviderCallTelemetry = {
   providerId: string;
   modelId: string;
   status: "started" | "completed" | "failed" | "interrupted";
+  attempt?: number;
+  retryOfCallId?: string | null;
   durationMs: number | null;
   outputChars: number | null;
   errorName: string | null;
@@ -110,8 +139,10 @@ export type LoopSnapshot = {
   judgeNotes?: string[];
   /** Latest validated Judge control recommendation. Recommendations never grant execution authority. */
   judgeDecision?: JudgeDecision;
-  /** Durable user-confirmation lifecycle for Judge-proposed branches. */
-  judgeBranch?: { status: "pending_confirmation" | "confirmed" | "rejected"; objective: string; reason: string } | null;
+  /** Durable user-confirmation lifecycle for Judge- or seat-proposed branches. */
+  judgeBranch?: SnapshotBranchProposal | null;
+  /** Authoritative stopping boundary enforced by the host, independent of Judge decisions. */
+  hostBoundary?: HostBoundary | null;
   preferredNextSeat?: CouncilLoopSeat | null;
   /** observing: silent except the end report. conversing: the user is talking to the Judge and the seats are frozen. */
   judgeMode?: JudgeMode;
@@ -136,13 +167,27 @@ export type LoopSnapshot = {
   error?: string;
 };
 
+export type JudgeAttemptInfo = {
+  attempt: number;
+  retryOfCallId: string | null;
+  providerId: string;
+  modelId: string;
+};
+
+export type JudgeAttemptHooks = {
+  /** Called before each provider attempt. May return the callId used to link a retry. */
+  started: (attempt: JudgeAttemptInfo) => Promise<string | void> | string | void;
+  completed: (attempt: JudgeAttemptInfo, details: { outputChars: number }) => Promise<void> | void;
+  failed: (attempt: JudgeAttemptInfo, details: { error: unknown }) => Promise<void> | void;
+};
+
 export type SeatSpeaker = {
   /** Provider identity for audit/recovery; never includes credentials or endpoints. */
   providerAssignments?: SeatProviderAssignment[];
   complete(seat: CouncilLoopSeat, prompt: string): Promise<string>;
   stream?(seat: CouncilLoopSeat, prompt: string, onToken: (token: string) => void, signal: AbortSignal): Promise<string>;
   /** Non-voting observer. Omitted speakers skip the judge call. */
-  judge?(prompt: string): Promise<string>;
+  judge?(prompt: string, hooks?: JudgeAttemptHooks): Promise<string>;
 };
 
 export const TURN_LIMIT = 12;

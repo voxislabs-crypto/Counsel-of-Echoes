@@ -4,18 +4,27 @@ export type StanceReply = {
   text: string;
   stance: string;
   confidence: number;
+  branchObjective?: string;
 };
 
 export function parseStance(raw: string): StanceReply {
   const json = extractJson(raw);
   if (json && typeof json.text === "string") {
-    return normalizeStance(json.text, json.stance, json.confidence);
+    const branchObjective = normalizeBranchObjective(json.branchObjective ?? json.branch_objective);
+    return {
+      ...normalizeStance(json.text, json.stance, json.confidence),
+      ...(branchObjective ? { branchObjective } : {})
+    };
   }
   const labeled = labeledFields(raw);
   if (!labeled.text || !labeled.stance || !labeled.confidence) {
     throw new Error("The seat reply did not include text, stance, and confidence.");
   }
-  return normalizeStance(labeled.text, labeled.stance, labeled.confidence);
+  const branchObjective = normalizeBranchObjective(labeled.branchObjective);
+  return {
+    ...normalizeStance(labeled.text, labeled.stance, labeled.confidence),
+    ...(branchObjective ? { branchObjective } : {})
+  };
 }
 
 export function parseBid(raw: string, seat: CouncilLoopSeat): Bid {
@@ -53,13 +62,26 @@ function normalizeStance(text: unknown, stance: unknown, confidence: unknown): S
   return { text: body, stance: position, confidence: value };
 }
 
-function labeledFields(raw: string): { text: string; stance: string; confidence: string } {
-  const buckets = { text: [] as string[], stance: [] as string[], confidence: [] as string[] };
+function normalizeBranchObjective(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.replace(/\s+/g, " ").trim();
+  if (!trimmed) return undefined;
+  return trimmed.slice(0, 1000);
+}
+
+function labeledFields(raw: string): { text: string; stance: string; confidence: string; branchObjective: string } {
+  const buckets = {
+    text: [] as string[],
+    stance: [] as string[],
+    confidence: [] as string[],
+    branchObjective: [] as string[]
+  };
   let field: keyof typeof buckets | null = null;
   for (const line of raw.split(/\r?\n/)) {
-    const match = /^(text|stance|confidence)\s*:\s*(.*)$/i.exec(line);
+    const match = /^(text|stance|confidence|branch[ _]?objective)\s*:\s*(.*)$/i.exec(line);
     if (match) {
-      field = match[1].toLowerCase() as keyof typeof buckets;
+      const key = match[1].toLowerCase().replace(/[ _]/g, "");
+      field = key === "branchobjective" ? "branchObjective" : key as keyof typeof buckets;
       buckets[field].push(match[2]);
     } else if (field) {
       buckets[field].push(line);
@@ -68,7 +90,8 @@ function labeledFields(raw: string): { text: string; stance: string; confidence:
   return {
     text: buckets.text.join("\n").trim(),
     stance: buckets.stance.join("\n").trim(),
-    confidence: buckets.confidence.join("\n").trim()
+    confidence: buckets.confidence.join("\n").trim(),
+    branchObjective: buckets.branchObjective.join("\n").trim()
   };
 }
 

@@ -110,6 +110,61 @@ test("invalid seat bindings do not change memory or disk", async () => {
   }
 });
 
+test("seat-binding fallbacks persist for the Judge and reject invalid provider or model values", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "coe-seat-bindings-"));
+  try {
+    const store = new SeatBindingStore(directory);
+    await store.initialize();
+    const withFallback: SeatBinding[] = [
+      ...original,
+      {
+        seatId: "judge",
+        providerId: "openai",
+        modelId: "judge-primary",
+        fallback: { providerId: "openrouter", modelId: "judge-fallback" }
+      }
+    ];
+    await store.save(withFallback);
+
+    const reloaded = new SeatBindingStore(directory);
+    await reloaded.initialize();
+    assert.deepEqual(store.getBindings(), withFallback);
+    assert.deepEqual(reloaded.getBindings(), withFallback);
+    assert.deepEqual(reloaded.list().find((seat) => seat.seatId === "judge")?.modelBinding?.fallback, {
+      providerId: "openrouter",
+      modelId: "judge-fallback"
+    });
+
+    await assert.rejects(
+      reloaded.save([
+        ...original,
+        {
+          seatId: "judge",
+          providerId: "openai",
+          modelId: "judge-primary",
+          fallback: { providerId: "unknown-provider" as never, modelId: "judge-fallback" }
+        }
+      ]),
+      /fallback has an invalid provider or model/
+    );
+    await assert.rejects(
+      reloaded.save([
+        ...original,
+        {
+          seatId: "judge",
+          providerId: "openai",
+          modelId: "judge-primary",
+          fallback: { providerId: "openrouter", modelId: "   " }
+        }
+      ]),
+      /fallback has an invalid provider or model/
+    );
+    assert.deepEqual(reloaded.getBindings(), withFallback);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("overlapping seat-binding saves publish the last completed assignment", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "coe-seat-bindings-"));
   try {

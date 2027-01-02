@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseJudgeDecision } from "./judgeDecision.js";
+import { validateJudgeDecisionEvidence } from "./evidence.js";
+import { parseJudgeDecision, type JudgeDecision } from "./judgeDecision.js";
+import type { ProviderCallTelemetry, Turn } from "./types.js";
 import { councilEventSchema, councilEventTypeSchema } from "../core/schemas.js";
 
 test("workflow and branch recommendations require independent confirmation", () => {
@@ -57,3 +59,104 @@ test("Judge decisions persist as strictly typed collaboration events", () => {
   assert.throws(() => councilEventSchema.parse({ ...event, payload: { ...event.payload, source: "unknown" } }));
   assert.throws(() => councilEventSchema.parse({ ...event, payload: { ...event.payload, decision: { action: "execute_shell", reason: "No.", confidence: 1 } } }));
 });
+
+test("Judge evidence defaults when omitted and accepts cited real turns and calls", () => {
+  const defaulted = parseJudgeDecision({ action: "conclude", reason: "Done.", confidence: 0.9 });
+  assert.deepEqual(defaulted?.evidence, { turnIds: [], providerCallIds: [], hostFactsUsed: false });
+
+  const decision = decisionWithEvidence(["t1"], ["call-1"]);
+  assert.equal(validateJudgeDecisionEvidence(decision, {
+    transcript: [turn("t1")],
+    providerCalls: [providerCall("call-1", "completed")],
+    hostBoundary: null
+  }), true);
+});
+
+test("Judge evidence rejects turn and provider call IDs missing from host records", () => {
+  const base = {
+    transcript: [turn("t1")],
+    providerCalls: [providerCall("call-1", "completed")],
+    hostBoundary: null
+  };
+  assert.equal(validateJudgeDecisionEvidence(decisionWithEvidence(["t999"], ["call-1"]), base), false);
+  assert.equal(validateJudgeDecisionEvidence(decisionWithEvidence(["t1"], ["missing-call"]), base), false);
+});
+
+test("Judge failure and unverified claims require matching host evidence", () => {
+  const base = {
+    transcript: [turn("t1", "extend")],
+    providerCalls: [providerCall("call-1", "completed")],
+    hostBoundary: null
+  };
+  const failureWithoutRecord = parseJudgeDecision({
+    action: "continue_deliberation",
+    reason: "The Architect provider timed out.",
+    confidence: 0.8,
+    evidence: { turnIds: ["t1"], providerCallIds: ["call-1"], hostFactsUsed: false }
+  })!;
+  assert.equal(validateJudgeDecisionEvidence(failureWithoutRecord, base), false);
+
+  const failureWithRecord = parseJudgeDecision({
+    action: "continue_deliberation",
+    reason: "The Architect provider failed before completing a turn.",
+    confidence: 0.8,
+    evidence: { turnIds: [], providerCallIds: ["call-failed"], hostFactsUsed: false }
+  })!;
+  assert.equal(validateJudgeDecisionEvidence(failureWithRecord, {
+    ...base,
+    providerCalls: [providerCall("call-failed", "failed")]
+  }), true);
+
+  const unverified = parseJudgeDecision({
+    action: "continue_deliberation",
+    reason: "Seat-turn completion is unverified.",
+    confidence: 0.7
+  })!;
+  assert.equal(validateJudgeDecisionEvidence(unverified, base), false);
+});
+
+test("host boundary facts must be acknowledged by the Judge decision evidence", () => {
+  const context = {
+    transcript: [turn("t1", "extend")],
+    providerCalls: [],
+    hostBoundary: { maxNonOpeningSeatTurns: 1, concludeNow: false, source: "stop after 1" }
+  };
+  assert.equal(validateJudgeDecisionEvidence(decisionWithEvidence([], [], false), context), false);
+  assert.equal(validateJudgeDecisionEvidence(decisionWithEvidence([], [], true), context), true);
+});
+
+function decisionWithEvidence(turnIds: string[], providerCallIds: string[], hostFactsUsed = false): JudgeDecision {
+  return parseJudgeDecision({
+    action: "continue_deliberation",
+    reason: "Host evidence supports continuing.",
+    confidence: 0.8,
+    evidence: { turnIds, providerCallIds, hostFactsUsed }
+  })!;
+}
+
+function turn(id: string, move: Turn["move"] = "opening"): Turn {
+  return {
+    id,
+    seat: "model_a",
+    text: "Recorded turn.",
+    stance: "hold",
+    confidence: 60,
+    move,
+    replyTo: "question"
+  };
+}
+
+function providerCall(callId: string, status: ProviderCallTelemetry["status"]): ProviderCallTelemetry {
+  return {
+    callId,
+    seatId: "architect",
+    providerId: "openrouter",
+    modelId: "test-model",
+    status,
+    attempt: 1,
+    durationMs: status === "started" ? null : 12,
+    outputChars: status === "completed" ? 24 : null,
+    errorName: status === "failed" || status === "interrupted" ? "Error" : null,
+    errorCode: status === "failed" ? "ETIMEDOUT" : null
+  };
+}

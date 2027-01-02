@@ -4,7 +4,7 @@ import { RunStore } from "../store/runStore.js";
 import type { CouncilEvent } from "../core/schemas.js";
 import { classifyCouncilInput, type RouteDecision } from "./router.js";
 import { CouncilLoop } from "./session.js";
-import type { JudgeDialogueLine, LoopSnapshot, SeatSpeaker, Turn } from "./types.js";
+import { isBranchSource, type BranchSource, type JudgeDialogueLine, type LoopSnapshot, type SeatSpeaker, type Turn } from "./types.js";
 import type { ConversationalBlackboard, ConversationalCouncilWorkspace } from "../intelligence/collaborationFabricContracts.js";
 
 const idleSnapshot: LoopSnapshot = {
@@ -120,13 +120,21 @@ export class CouncilLoopHost {
           const reason = event.payload.reason;
           if ((status === "pending_confirmation" || status === "confirmed" || status === "rejected")
             && typeof objective === "string" && typeof reason === "string") {
-            snapshot = { ...snapshot, judgeBranch: { status, objective, reason } };
+            const branchSource: BranchSource = isBranchSource(event.payload.branchSource)
+              ? event.payload.branchSource
+              : event.payload.source === "judge_recommendation"
+                ? "judge"
+                : snapshot.judgeBranch?.source ?? (isBranchSource(event.payload.seat) ? event.payload.seat : "judge");
+            snapshot = { ...snapshot, judgeBranch: { status, objective, reason, source: branchSource } };
           }
         }
         if (event.type === "council.loop.blackboard.entry.recorded") {
           hasBlackboardEvents = true;
           const entry = event.payload.entry as import("./types.js").BlackboardEntry;
-          replayedBlackboard.push({ ...entry, references: [...entry.references] });
+          const replayed = { ...entry, references: [...entry.references] };
+          const existingIndex = replayedBlackboard.findIndex((item) => item.id === replayed.id);
+          if (existingIndex >= 0) replayedBlackboard[existingIndex] = replayed;
+          else replayedBlackboard.push(replayed);
         }
         if (event.type === "collaboration.council.orchestration.round.reset") {
           round = [];

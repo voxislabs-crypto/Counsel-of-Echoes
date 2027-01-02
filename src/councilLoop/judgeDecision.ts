@@ -16,6 +16,12 @@ export const judgeWorkflowKinds = [
   "memory_review"
 ] as const;
 
+export const judgeEvidenceSchema = z.object({
+  turnIds: z.array(z.string().min(1)).max(50).default([]),
+  providerCallIds: z.array(z.string().min(1)).max(50).default([]),
+  hostFactsUsed: z.boolean().default(false)
+}).strict();
+
 export const judgeDecisionSchema = z.object({
   action: z.enum(judgeControlActions),
   reason: z.string().trim().min(1).max(500),
@@ -24,7 +30,8 @@ export const judgeDecisionSchema = z.object({
   branchObjective: z.string().trim().min(1).max(1000).nullable().default(null),
   workflow: z.enum(judgeWorkflowKinds).nullable().default(null),
   workflowObjective: z.string().trim().min(1).max(1000).nullable().default(null),
-  requiresUserConfirmation: z.boolean().default(true)
+  requiresUserConfirmation: z.boolean().default(true),
+  evidence: judgeEvidenceSchema.default({ turnIds: [], providerCallIds: [], hostFactsUsed: false })
 }).strict().superRefine((decision, context) => {
   if (decision.action === "redirect_branch" && !decision.branchObjective) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["branchObjective"], message: "A branch redirect requires a bounded objective." });
