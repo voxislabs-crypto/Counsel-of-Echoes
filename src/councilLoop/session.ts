@@ -15,6 +15,7 @@ import {
   type LoopLogEntry,
   type LoopSnapshot,
   type LoopStatus,
+  type ProviderCallTelemetry,
   type SeatSpeaker,
   type SeatProviderAssignment,
   type Turn
@@ -51,6 +52,7 @@ export class CouncilLoop {
   report?: string;
   error?: string;
   private readonly providerAssignments: SeatProviderAssignment[];
+  private providerCallTelemetry: ProviderCallTelemetry[] = [];
   private nextId = 1;
   private nextBoard = 1;
   private nextAside = 1;
@@ -74,6 +76,7 @@ export class CouncilLoop {
   ) {
     this.providerAssignments = (restored?.providerAssignments ?? speaker.providerAssignments ?? []).map((item) => ({ ...item }));
     if (restored) {
+      this.providerCallTelemetry = (restored.providerCallTelemetry ?? []).map((item) => ({ ...item }));
       this.question = restored.question;
       this.transcript = restored.transcript.map((turn) => ({ ...turn }));
       this.round = (restored.round ?? []).map((turn) => ({ ...turn }));
@@ -121,6 +124,7 @@ export class CouncilLoop {
       status: this.status,
       runId: this.runId,
       providerAssignments: this.providerAssignments.map((item) => ({ ...item })),
+      providerCallTelemetry: this.providerCallTelemetry.map((item) => ({ ...item })),
       question: this.question,
       transcript: this.transcript.map((turn) => ({ ...turn })),
       round: this.round.map((turn) => ({ ...turn })),
@@ -166,6 +170,9 @@ export class CouncilLoop {
     await this.persistCheckpoint();
     if (this.status !== "running") return;
     await this.waitOutAside();
+    if (this.status !== "running") return;
+    // The Judge must see the first real bid set, not an empty pre-debate state.
+    this.pendingBids = await this.collectBids(councilLoopSeats);
     if (this.status !== "running") return;
     await this.observeJudge();
     await this.advance();
@@ -557,27 +564,27 @@ export class CouncilLoop {
       const callId = randomUUID();
       const startedAt = new Date().toISOString();
       const startedMs = Date.now();
-      const recordJudgeCall = (status: "started" | "completed" | "failed", details: { outputChars?: number; error?: unknown } = {}) =>
-        this.recordEvent("collaboration.council.provider.call.recorded", {
-          schemaVersion: 1,
-          callId,
-          seatId: "judge",
-          providerId: assignment?.providerId ?? "unresolved",
-          modelId: assignment?.modelId ?? "unresolved",
-          status,
-          attempt: 1,
-          retryOfCallId: null,
-          startedAt,
-          finishedAt: status === "started" ? null : new Date().toISOString(),
-          durationMs: status === "started" ? null : Math.max(0, Date.now() - startedMs),
+      const recordJudgeCall = async (status: "started" | "completed" | "failed", details: { outputChars?: number; error?: unknown } = {}) => {
+        const telemetry: ProviderCallTelemetry = {
+          callId, seatId: "judge", providerId: assignment?.providerId ?? "unresolved", modelId: assignment?.modelId ?? "unresolved",
+          status, durationMs: status === "started" ? null : Math.max(0, Date.now() - startedMs),
           outputChars: status === "completed" ? details.outputChars ?? 0 : null,
           errorName: status === "failed" ? (details.error instanceof Error ? details.error.name : "Error") : null,
           errorCode: status === "failed" ? errorCodeOf(details.error) ?? null : null
+        };
+        this.providerCallTelemetry.push(telemetry);
+        await this.recordEvent("collaboration.council.provider.call.recorded", {
+          schemaVersion: 1, callId, seatId: "judge", providerId: telemetry.providerId, modelId: telemetry.modelId,
+          status, attempt: 1, retryOfCallId: null, startedAt,
+          finishedAt: status === "started" ? null : new Date().toISOString(),
+          durationMs: telemetry.durationMs, outputChars: telemetry.outputChars,
+          errorName: telemetry.errorName, errorCode: telemetry.errorCode
         });
+      };
       await recordJudgeCall("started");
       let raw: string;
       try {
-        raw = await this.speaker.judge(judgePrompt(this.question, this.blackboard, this.transcript, this.pendingBids, this.judgeNotes, this.judgeBranch));
+        raw = await this.speaker.judge(judgePrompt(this.question, this.blackboard, this.transcript, this.pendingBids, this.judgeNotes, this.judgeBranch, this.providerCallTelemetry));
       } catch (error) {
         await recordJudgeCall("failed", { error });
         throw error;
@@ -651,18 +658,24 @@ export class CouncilLoop {
       const modelId = assignment?.modelId ?? "unresolved";
       const startedAt = new Date().toISOString();
       const startedMs = Date.now();
-      const recordCall = (status: "started" | "completed" | "failed" | "interrupted", details: {
+      const recordCall = async (status: "started" | "completed" | "failed" | "interrupted", details: {
         outputChars?: number; error?: unknown;
       } = {}) => {
         const finishedAt = status === "started" ? null : new Date().toISOString();
         const error = details.error;
-        return this.recordEvent("collaboration.council.provider.call.recorded", {
-          schemaVersion: 1, callId, seatId, providerId, modelId, status, attempt, retryOfCallId,
-          startedAt, finishedAt, durationMs: status === "started" ? null : Math.max(0, Date.now() - startedMs),
+        const telemetry: ProviderCallTelemetry = {
+          callId, seatId, providerId, modelId, status,
+          durationMs: status === "started" ? null : Math.max(0, Date.now() - startedMs),
           outputChars: status === "completed" ? details.outputChars ?? 0 : null,
           errorName: status === "failed" || status === "interrupted"
             ? (error instanceof Error ? error.name : "Error") : null,
           errorCode: status === "failed" || status === "interrupted" ? errorCodeOf(error) ?? null : null
+        };
+        this.providerCallTelemetry.push(telemetry);
+        await this.recordEvent("collaboration.council.provider.call.recorded", {
+          schemaVersion: 1, callId, seatId, providerId, modelId, status, attempt, retryOfCallId,
+          startedAt, finishedAt, durationMs: telemetry.durationMs,
+          outputChars: telemetry.outputChars, errorName: telemetry.errorName, errorCode: telemetry.errorCode
         });
       };
       await recordCall("started");

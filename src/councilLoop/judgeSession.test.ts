@@ -6,6 +6,36 @@ import type { SeatSpeaker } from "./types.js";
 
 const QUESTION = "Should the cost be written down before the plan?";
 
+test("the initial Judge observation receives real bids and recorded provider telemetry", async () => {
+  const judgePrompts: string[] = [];
+  const events: string[] = [];
+  let judgeCalls = 0;
+  const loop = new CouncilLoop({
+    async complete(seat, prompt) {
+      if (prompt.includes("short opening")) return "text: Opening from " + seat + ".\nstance: hold\nconfidence: 60";
+      if (prompt.includes("Submit a bid only.")) return JSON.stringify({ move: "extend", replyTo: "question", urgency: 5, why: "Continue the evidence review." });
+      return "Points of agreement: The evidence is bounded.\nRemaining differences: None.\nUnresolved objections or open branches: None.\nWhat would be required to settle them: None.\nWant to keep going?";
+    },
+    async judge(prompt) {
+      judgePrompts.push(prompt);
+      judgeCalls += 1;
+      if (judgeCalls === 1) return '{"done":false,"inject":"","decision":{"action":"continue_deliberation","reason":"All initial bids are available; continue with Architect.","confidence":0.9,"targetSeat":"model_a","branchObjective":null,"workflow":null,"workflowObjective":null,"requiresUserConfirmation":true}}';
+      return '{"done":false,"inject":"","decision":{"action":"conclude","reason":"The bounded test deliberation is complete.","confidence":0.9,"targetSeat":null,"branchObjective":null,"workflow":null,"workflowObjective":null,"requiresUserConfirmation":false}}';
+    }
+  }, "initial-bids-and-telemetry", async (type) => { events.push(type); });
+
+  await loop.start(QUESTION);
+  const initialJudgePrompt = judgePrompts[0] ?? "";
+  assert.match(initialJudgePrompt, /CURRENT BIDS:\nmodel_a: extend/);
+  assert.match(initialJudgePrompt, /model_b: extend/);
+  assert.match(initialJudgePrompt, /model_c: extend/);
+  assert.match(initialJudgePrompt, /RECORDED PROVIDER CALL TELEMETRY/);
+  assert.match(initialJudgePrompt, /architect \| unresolved\/unresolved \| completed/);
+  assert.match(initialJudgePrompt, /contrarian \| unresolved\/unresolved \| completed/);
+  assert.match(initialJudgePrompt, /catalyst \| unresolved\/unresolved \| completed/);
+  assert.ok(events.indexOf("collaboration.council.orchestration.bids.recorded") < events.indexOf("council.loop.judge.decision"));
+});
+
 test("a casual aside talks to the Judge, then a seat can challenge the injected note", async () => {
   const bidPrompts: string[] = [];
   const judgePrompts: string[] = [];

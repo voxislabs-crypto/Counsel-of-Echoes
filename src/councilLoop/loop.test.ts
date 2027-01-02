@@ -119,9 +119,10 @@ test("a user interjection invalidates old bids and collects fresh bids from all 
   await loop.start("Should the cost be written down before the plan?");
   assert.equal(loop.status, "paused");
   assert.match(loop.pauseReason ?? "", /ask_user/);
-  assert.equal(loop.transcript.find((item) => item.id === "t5")?.move, "challenge");
-  assert.equal(loop.transcript.find((item) => item.id === "t5")?.replyTo, "t4");
-  assert.equal(loop.transcript.find((item) => item.id === "t5")?.urgency, 9);
+  assert.equal(loop.transcript.find((item) => item.id === "t4")?.move, "challenge");
+  assert.equal(loop.transcript.find((item) => item.id === "t4")?.replyTo, "t3");
+  assert.equal(loop.transcript.find((item) => item.id === "t4")?.urgency, 9);
+  assert.equal(loop.pendingBids.some((bid) => bid.move === "ask_user"), true);
   const question = "Should the cost be written down before the plan?";
   assert.deepEqual(
     seen.slice(0, 3).sort(),
@@ -528,10 +529,11 @@ test("distilled moves land on the blackboard and the model transcript is the cur
   assert.match(loop.scratch.model_a ?? "", /Stance/);
   assert.equal(loop.theatrics.seats.judge?.label, "Scoring.");
   assert.ok(bidPrompts.length >= 2);
-  const section = transcriptSection(bidPrompts[0] ?? "");
+  const debateBidPrompt = bidPrompts.find((prompt) => prompt.includes("Spoken by")) ?? "";
+  const section = transcriptSection(debateBidPrompt);
   assert.match(section, /Spoken by/);
   assert.doesNotMatch(section, /Opening from model_a/);
-  assert.match(bidPrompts[0] ?? "", /Opening from model_a/);
+  assert.match(debateBidPrompt, /Opening from model_a/);
   assert.match(speaking[0] ?? "", /private scratch/);
   assert.doesNotMatch(speaking[0] ?? "", /Transcript:/);
 });
@@ -597,10 +599,10 @@ function stableSpeaker(): SeatSpeaker {
       if (prompt.includes("short opening") || prompt.includes("You have the floor.")) return labeled(seat, "Keep the cost visible.", "hold", 60);
       if (prompt.includes("Submit a bid only.")) {
         bidCount[seat] += 1;
-        if (seat === "model_b") return JSON.stringify({ move: "extend", replyTo: "question", urgency: 9, why: "Add the missing cost." });
+        if (seat === "model_b") return JSON.stringify({ move: "concede", replyTo: "question", urgency: 9, why: "The cost is now visible." });
         if (seat === "model_c" && bidCount[seat] === 1) return JSON.stringify({ move: "extend", replyTo: "question", urgency: 2, why: "Add a smaller note." });
         if (seat === "model_c") return JSON.stringify({ move: "concede", replyTo: "question", urgency: 9, why: "The cost is now visible." });
-        return JSON.stringify({ move: "concede", replyTo: "question", urgency: 2, why: "The cost is noted." });
+        return JSON.stringify({ move: "extend", replyTo: "question", urgency: 2, why: "The cost is noted." });
       }
       return report();
     },

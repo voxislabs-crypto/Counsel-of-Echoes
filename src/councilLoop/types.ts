@@ -77,11 +77,25 @@ export type SeatProviderAssignment = {
   modelId: string;
 };
 
+export type ProviderCallTelemetry = {
+  callId: string;
+  seatId: "architect" | "contrarian" | "catalyst" | "judge";
+  providerId: string;
+  modelId: string;
+  status: "started" | "completed" | "failed" | "interrupted";
+  durationMs: number | null;
+  outputChars: number | null;
+  errorName: string | null;
+  errorCode: string | null;
+};
+
 export type LoopSnapshot = {
   status: LoopStatus;
   runId?: string;
   /** Immutable provider/model assignments captured when this run starts. */
   providerAssignments?: SeatProviderAssignment[];
+  /** Credential-free provider call evidence for supervisory reasoning and recovery. */
+  providerCallTelemetry?: ProviderCallTelemetry[];
   streamingText?: string;
   question: string;
   /** Full turn history. The moderator, judge, and end report read this. */

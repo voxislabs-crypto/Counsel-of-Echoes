@@ -1,4 +1,4 @@
-import type { Bid, BlackboardEntry, CouncilLoopSeat, JudgeDialogueLine, Turn } from "./types.js";
+import type { Bid, BlackboardEntry, CouncilLoopSeat, JudgeDialogueLine, ProviderCallTelemetry, Turn } from "./types.js";
 import { seatNames } from "./types.js";
 
 export function openingPrompt(question: string, seat: CouncilLoopSeat): string {
@@ -94,7 +94,7 @@ export function judgeConversationPrompt(
     "The inject field must preserve any new fact, correction, question, or direction the seats need to consider. Do not use it to decide a verdict or speak for the seats."
   ].join("\n");
 }
-export function judgePrompt(question: string, blackboard: BlackboardEntry[], transcript: Turn[], pendingBids: Bid[] = [], judgeNotes: string[] = [], judgeBranch: { status: "pending_confirmation" | "confirmed" | "rejected"; objective: string; reason: string } | null = null): string {
+export function judgePrompt(question: string, blackboard: BlackboardEntry[], transcript: Turn[], pendingBids: Bid[] = [], judgeNotes: string[] = [], judgeBranch: { status: "pending_confirmation" | "confirmed" | "rejected"; objective: string; reason: string } | null = null, providerCalls: ProviderCallTelemetry[] = []): string {
   const bids = pendingBids.length
     ? pendingBids.map((bid) => bid.seat + ": " + bid.move + ", urgency " + bid.urgency + ", replyTo " + bid.replyTo + " — " + bid.why).join("\n")
     : "(no usable pending bids)";
@@ -107,6 +107,9 @@ export function judgePrompt(question: string, blackboard: BlackboardEntry[], tra
     "BLACKBOARD:", renderBlackboard(blackboard),
     "FULL TRANSCRIPT:", renderTranscript(transcript),
     "CURRENT BIDS:", bids,
+    "RECORDED PROVIDER CALL TELEMETRY (credential-free, authoritative for this run):",
+    providerCalls.length ? providerCalls.map((call) => `${call.seatId} | ${call.providerId}/${call.modelId} | ${call.status} | ${call.durationMs === null ? "duration pending" : call.durationMs + "ms"} | ${call.errorCode ?? call.errorName ?? "no recorded error"}`).join("\n") : "(no provider call records)",
+    "Evidence rules: Use this telemetry to describe provider calls. A completed call is not proof that a seat completed its turn or that the Council passed acceptance. A started call is still in flight. Only report a timeout or failure when a failed/interrupted record or explicit error evidence supports it; do not infer failure from latency alone. Do not contradict these records.",
     "PRIOR JUDGE OBSERVATIONS:", judgeNotes.length ? judgeNotes.join("\n") : "(none)",
     "BRANCH CONFIRMATION LIFECYCLE:", judgeBranch ? JSON.stringify(judgeBranch) : "(no branch proposal)",
     "If a branch is pending_confirmation, do not propose another branch; wait for explicit user confirmation or rejection. If confirmed, treat it as an accepted discussion direction and do not ask for confirmation again. Confirmation changes deliberation scope only and never authorizes external actions or workflow execution. If rejected, do not repeat the same branch unless materially new evidence changes the rationale.",
