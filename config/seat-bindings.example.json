@@ -1,0 +1,22 @@
+[
+  {
+    "seatId": "gpt",
+    "providerId": "openai",
+    "modelId": "gpt-5.4-mini"
+  },
+  {
+    "seatId": "claude",
+    "providerId": "cohere",
+    "modelId": "command-a-plus-05-2026"
+  },
+  {
+    "seatId": "grok",
+    "providerId": "groq",
+    "modelId": "openai/gpt-oss-120b"
+  },
+  {
+    "seatId": "judge",
+    "providerId": "openrouter",
+    "modelId": "recursive/flint-v1.1:free"
+  }
+]
