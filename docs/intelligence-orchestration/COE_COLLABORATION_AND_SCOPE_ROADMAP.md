@@ -344,3 +344,102 @@ The active execution plan for the current Blackboard-Centric Enforcement milesto
 
 
 The Phase 2 state/event/visibility contract is documented in [CouncilLoop Shared-State Contract](COUNCILLOOP_BLACKBOARD_SHARED_STATE_CONTRACT.md), linked from the tactical convergence plan. It specifies one RunStore event substrate with distinct mode-specific projections, rather than forcing conversational turns into engineering contribution schemas.
+
+
+
+## Self-Referential Code Review and Human-Gated Improvement Loop (2027-01-02)
+
+**Status: Planned workstream; no source implementation or execution authority is granted by this plan.** This workstream advances the code workspace from pasted-snippet critique to a bounded, provenance-first loop in which CoE can inspect explicitly authorized source, identify defects, propose concrete patches, and hand an exact proposal to a human for approval. It builds on the existing Blackboard/RunStore, draft-compiler, Project Execution Graph, and Forge boundaries; it must not create a parallel self-modifying agent.
+
+### Target closed loop
+
+A human or confirm-first conversation identifies an authorized scope. CoE reads verified source and supplies the exact text to all three deliberative seats. The seats produce structured findings and patch proposals with evidence. The host validates every path, line range, source hash, scope ceiling, and provenance field. The human reviews the exact proposal identified by its draft hash. If approved, the proposal may be handed to an already-authorized execution path; approval of a proposal or graph is not itself execution authorization. Verification evidence and the applied artifact hash are then recorded for later review.
+
+This is assisted self-improvement, not autonomous self-modification. No silent file writes, policy self-rewrite, credential access, or bypass of human authorization is permitted.
+
+### Phase 0 — Freeze the research-packet and patch-proposal contract
+
+Define typed contracts for source evidence, findings, and patch proposals, following the existing draft-compiler pattern.
+
+Required evidence/proposal fields:
+- Repository-relative path and a host-verified, 1-based line range.
+- Claim classification: defect, hypothesis, or tradeoff.
+- Exact quoted source excerpt and SHA-256 of the file as read.
+- Severity, rationale, concrete next action, and change risk.
+- A unified diff or equivalent structured edit, tied to the source hash.
+- Provenance: source run ID, RunStore head sequence, seat/provider/model snapshot, and draft hash.
+
+The model may suggest logical keys and content; the host assigns stable IDs and validates all structure against explicit ceilings. Reject invented paths, out-of-range lines, excerpts not present in supplied text, stale hashes, and malformed or oversized edits. Persist proposals as typed collaboration events using the established RunStore-authoritative / rebuildable-Blackboard pattern.
+
+### Phase 1 — Explicit, read-only source auto-feed
+
+Add a narrowly scoped source-reading adapter alongside the existing research infrastructure (candidate location: `src/research/source.ts`, or an appropriate `src/intelligence/` module after source-tree audit). It is not a general crawler and must not accept arbitrary filesystem targets.
+
+- Accept only a human-authorized, explicit scope: one file or a bounded list of repository-relative paths beneath an allowed root.
+- Enforce path normalization, traversal/symlink protections, file-count and byte limits, and a deny list covering `.env`, credentials, provider stores, local settings, and other secrets.
+- Compute SHA-256 at read time and attach the exact text or bounded excerpt plus hash to the evidence bundle.
+- Require every finding to cite the supplied source hash and verified line range.
+- Trigger only through a confirm-first conversation route or an explicit user-selected code-workspace action. Never read implicitly.
+- Remain read-only; no write, patch, shell, or Forge capability is added in this phase.
+
+The adapter should feed the same evidence-bundle contract consumed by code-lens proposal, critique, and synthesis prompts. Preserve the existing research-off behavior and keep source-code inspection distinct from external research adapters.
+
+### Phase 2 — Structured patch proposal, compilation, and persistence
+
+Extend code-lens synthesis or add a dedicated post-synthesis stage that emits the Phase 0 typed contract. Compile untrusted model output through a host validator modeled on the existing Project Execution Graph draft compiler.
+
+The compiler must:
+- Reject paths or line ranges not present in the authorized source packet.
+- Require the source hash to match the exact read-time hash.
+- Enforce ceilings for files touched, diff bytes/lines, and edit scope.
+- Attach source run, event-head sequence, provider/seat snapshot, and draft hash.
+- Fail closed on stale source, invalid provenance, malformed diffs, or unverifiable claims.
+
+Persist the proposal through the established Blackboard append pattern, with RunStore remaining authoritative. Expose a local review/approval API consistent with the existing Project Execution Graph API: retrieve the exact proposal and approve only when the submitted draft hash matches. Approval records a decision; it does not execute or apply the patch.
+
+### Phase 3 — Human-gated application and verification
+
+Reuse the existing authorization boundaries rather than introducing a shortcut.
+
+Preferred initial path: an approved, hash-matched patch becomes an input to an already-armed Forge bridge. Forge retains its independent execution authorization and repository allowlist. A later alternative may represent a patch as a single-task Project Execution Graph targeting Forge or a workspace-apply adapter, but graph approval must remain distinct from execution authorization.
+
+After application:
+- Record the resulting artifact/file hashes and execution provenance on the Blackboard/RunStore.
+- Run the authorized verification suite and persist command identity, scope, outcome, and test evidence.
+- Require explicit milestone acceptance before treating the change as successful.
+- Preserve a rollback path to the previously verified artifact. A failed build, test, provenance check, or acceptance gate must not be promoted.
+
+Production autonomy remains disabled. The policy evaluator and authorization policy cannot rewrite themselves.
+
+### Phase 4 — Self-architecture planning
+
+Only after Phases 1–3 are implemented and exercised on real, bounded CoE changes should the existing three-seat + Judge flow be allowed to propose Project Execution Graphs containing tasks such as inspect module, identify defect, propose patch, cross-review, implement through Forge, and verify.
+
+The graph remains proposed until human plan approval. Execution still requires a separate authorization, and milestone acceptance remains separate again. Dynamic seat profiles and attention lenses may be adopted by any seat for code review, architecture, testing, or other work without hard-binding functional ownership to a seat.
+
+Federation and multi-instance coordination remain deferred until one instance can reliably complete and recover this loop.
+
+### Non-negotiable guardrails
+
+1. Every source read is explicit, bounded, hash-verified, and provenance-recorded.
+2. Models cannot invent paths, lines, source content, or behavior absent from supplied evidence.
+3. Exact draft-hash matching is required for review, approval, and handoff.
+4. Analysis cannot reach modification without explicit human authorization; proposal approval and execution authorization are separate gates.
+5. `.env`, credentials, provider settings, policy files, and other secrets are excluded from source auto-feed.
+6. Fail closed on hash mismatch, stale source/run, invalid provenance, unverified claims, path escape, or ceiling violation.
+7. Conversation and engineering remain distinct modes over the shared Blackboard substrate; transitions are explicit and Judge-governed.
+8. Forge remains the separate execution authority. A Council or Judge recommendation is never execution authority.
+9. Preserve the existing research adapters, dynamic capability profiles, and RunStore-authoritative event history.
+10. Keep production autonomy disabled throughout this workstream.
+
+### Execution order and acceptance milestones
+
+1. **Contract first:** complete Phase 0 schemas, compiler invariants, event definitions, and tests.
+2. **Single-file read-only proof:** implement Phase 1 for one explicitly allowed, non-sensitive source file; demonstrate exact hash and line provenance without any write capability.
+3. **Proposal proof:** implement Phase 2 and show a valid proposal plus rejection tests for invented paths/lines, stale hashes, oversized diffs, and invalid provenance.
+4. **Review/API proof:** demonstrate exact-draft-hash retrieval and approval, with approval producing no file changes and no Forge invocation.
+5. **One bounded end-to-end exercise:** use a selected CoE source file (candidate: `src/councilLoop/session.ts`, subject to current-tree audit), have CoE inspect it, debate a small fix, and produce a verifiable proposal. Human approval is required before application.
+6. **Authorized apply and rollback proof:** only after the preceding gates pass, hand off through the existing armed Forge path; verify, record artifact hashes, and demonstrate rollback/recovery.
+7. **Broader self-architecture planning:** only after repeatable successful end-to-end exercises, expand to multi-file graphs and staged engineering workflows.
+
+The first implementation target is the smallest read-only single-file vertical slice after the current Blackboard/Project Execution Graph baseline is reconciled against the live source tree. This plan records intended sequencing; it does not authorize source changes, Forge arming, patch application, policy activation, or federation.

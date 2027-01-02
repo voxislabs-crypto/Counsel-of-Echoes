@@ -172,3 +172,21 @@ Use [CouncilLoop-to-Canonical-Blackboard Convergence](docs/intelligence-orchestr
 
 
 Phase 1 of the CouncilLoop Blackboard convergence plan is complete. The field-by-field state mapping, visibility findings, test baseline, and recommended first vertical slice are recorded in [CouncilLoop-to-Canonical-Blackboard Convergence](docs/intelligence-orchestration/COUNCILLOOP_BLACKBOARD_CONVERGENCE_PLAN.md). The Phase 2 contract is [CouncilLoop Shared-State Contract](docs/intelligence-orchestration/COUNCILLOOP_BLACKBOARD_SHARED_STATE_CONTRACT.md). No source implementation has started.
+
+
+
+## Self-Referential Code Review and Human-Gated Improvement (2027-01-02)
+
+**Status: Planned; no source changes authorized by this planning entry.** The next code-workspace workstream is the provenance-first self-review loop documented in [Self-Referential Code Review and Human-Gated Improvement Loop](docs/intelligence-orchestration/COE_COLLABORATION_AND_SCOPE_ROADMAP.md#self-referential-code-review-and-human-gated-improvement-loop-2027-01-02).
+
+Target: explicitly authorize a bounded source scope → read exact source with SHA-256 → have all three seats produce evidence-backed findings and patch proposals → host-compile and persist the proposal → human reviews the exact draft hash → separate execution authorization through the existing armed Forge path → verify, record artifact hashes, and preserve rollback.
+
+Implementation order:
+1. Freeze typed source-evidence and patch-proposal contracts; validate paths, 1-based line ranges, excerpts, hashes, severity, risk, diff ceilings, and provenance.
+2. Add a read-only, single-file source adapter with explicit scope, path/secret deny lists, and strict size limits. No writes or Forge access.
+3. Add structured patch compilation, RunStore/Blackboard proposal persistence, and exact-draft-hash review/approval.
+4. Prove approval does not execute or modify files.
+5. Run one bounded CoE source review, then—only after human approval and separate execution authorization—apply through the existing Forge boundary, verify, record hashes, and prove rollback.
+6. Expand to multi-file Project Execution Graph planning only after the single-file loop is reliable.
+
+This workstream extends the existing Project Execution Graph and Blackboard architecture; it does not create a parallel self-modifying agent. Keep production autonomy disabled, keep policy/credentials/`.env` out of source inspection, and preserve the distinction between proposal approval, execution authorization, and milestone acceptance. Federation remains deferred.
