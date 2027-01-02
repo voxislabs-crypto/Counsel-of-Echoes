@@ -236,9 +236,13 @@ test("synthesis abort or timeout fails the run without a heuristic verdict", asy
     const run = await aborted.startRun({
       question: "Should cancelling synthesis avoid a heuristic verdict?",
       mode: "mock",
-      research: false
+      research: false,
+      judgeAgentId: "grok"
     });
     await waitFor(() => started.store.getRun(run.runId)?.events.some((event) => event.type === "synthesis.started") === true);
+    const synthesisStarted = started.store.getRun(run.runId)?.events.find((event) => event.type === "synthesis.started");
+    assert.equal(synthesisStarted?.payload.judgeAgentId, "grok");
+    assert.equal(synthesisStarted?.payload.judgeSelection, "explicit");
     assert.equal(aborted.cancelRun(run.runId), true);
     const cancelled = await waitForStatus(started.store, run.runId, "failed");
     assert.equal(cancelled.error, "Run cancelled.");

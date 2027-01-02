@@ -115,6 +115,8 @@ export const runRequestSchema = z.object({
   research: z.boolean().optional().default(false),
   lens: z.enum(["general", "code"]).optional().default("general"),
   critiqueRounds: z.number().int().min(1).max(2).optional(),
+  // Explicit synthesis provider seat; absent preserves the legacy preference order.
+  judgeAgentId: agentIdSchema.optional(),
   // Opt-in mirror onto the shared Blackboard. Absent means the classic chamber loop only.
   workspace: z.boolean().optional(),
   advisory: advisoryPacketSchema.optional(),

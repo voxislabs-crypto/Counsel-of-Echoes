@@ -365,7 +365,7 @@ export class CouncilService {
       }
 
       throwIfAborted(signal);
-      const judgeProvider = chooseJudgeProvider(providers);
+      const judgeProvider = chooseJudgeProvider(providers, request.judgeAgentId);
       await this.store.appendEvent(runId, {
         runId,
         type: "synthesis.started",
@@ -373,6 +373,7 @@ export class CouncilService {
           proposalCount: proposals.length,
           critiqueCount: critiques.length,
           judgeAgentId: judgeProvider.agentId,
+          judgeSelection: request.judgeAgentId ? "explicit" : "legacy_preference",
           unknownEvidenceIdsStripped
         }
       });
@@ -665,16 +666,18 @@ function configurationSnapshot(providers: CouncilProvider[]) {
   }));
 }
 
-function chooseJudgeProvider(providers: CouncilProvider[]): CouncilProvider {
-  const preferredOrder: AgentId[] = ["claude", "gpt", "grok"];
-
-  for (const preferred of preferredOrder) {
-    const provider = providers.find((candidate) => candidate.agentId === preferred);
-    if (provider) {
-      return provider;
-    }
+function chooseJudgeProvider(providers: CouncilProvider[], requestedAgentId?: AgentId): CouncilProvider {
+  if (requestedAgentId) {
+    const requested = providers.find((candidate) => candidate.agentId === requestedAgentId);
+    if (!requested) throw new Error("Requested synthesis Judge seat '" + requestedAgentId + "' is not present in this run.");
+    return requested;
   }
 
+  const preferredOrder: AgentId[] = ["claude", "gpt", "grok"];
+  for (const preferred of preferredOrder) {
+    const provider = providers.find((candidate) => candidate.agentId === preferred);
+    if (provider) return provider;
+  }
   return providers[0];
 }
 

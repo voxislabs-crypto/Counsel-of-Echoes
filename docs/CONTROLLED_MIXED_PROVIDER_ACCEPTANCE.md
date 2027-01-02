@@ -104,7 +104,20 @@ A successful smoke test proves only request/response compatibility. A successful
 - Groq Qwen 3.8 27B was selected as the synthesis Judge through the existing Contrarian-seat preference. No fallback occurred.
 - The synthesis returned low confidence and correctly marked implementation as provisional pending evidence verification. However, it mischaracterized one seat's quota-recovery position in its agreement analysis. Treat the synthesis as useful but not fully reliable; source-grounded attribution checks remain necessary.
 
+### Verification after Judge-selection change
+
+- `npm run build` passed.
+- Full source test suite via `npx tsx --test` over all `src/**/*.test.ts`: 696 passed, zero failed.
+- Focused `src/core/runLifecycle.test.ts`: 10 passed, zero failed.
+- The regression test verifies that an explicit `judgeAgentId: "grok"` is recorded as the synthesis Judge and marked as an explicit selection.
+
+### Explicit synthesis-Judge selection
+
+The classic run request now accepts optional judgeAgentId (gpt, claude, or grok). When supplied, synthesis uses that exact seat and fails clearly if the requested seat is absent; when omitted, the existing claude, then gpt, then grok preference remains for backward compatibility. The synthesis.started event records both the selected seat and whether selection was explicit or used the legacy preference. A lifecycle regression test pins an explicit grok selection. This is a per-run control only; persisted production seat bindings are unchanged.
+
 ### Additional bounded failure probes
+- A follow-up live run with OpenAI Architect, Groq Qwen 3.8 27B Contrarian, and Cohere Catalyst completed all three proposals and two critiques, but the Groq critique remained in flight beyond the 90-second test bound. The run was canceled before synthesis; no Judge-selection conclusion can be drawn from this attempt. The cancellation was recorded as `groq request aborted`, not as a provider-authentication or schema error.
+
 
 - Cloudflare GLM 4.7 Flash succeeded in the conversational streaming path but did not complete a classic structured proposal request within 150 seconds. The request was canceled; no critiques or synthesis were run in that probe.
 - Cohere Command A Plus completed the classic proposal and critique phases but did not complete synthesis within 150 seconds when selected as the synthesis Judge.
