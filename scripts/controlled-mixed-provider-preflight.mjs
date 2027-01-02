@@ -5,9 +5,9 @@ import { readRuntimeConfig } from "../dist/providers/index.js";
 
 const staged = [
   { seatId: "gpt", providerId: "openai", modelId: "gpt-5.4-mini" },
-  { seatId: "claude", providerId: "anthropic", modelId: "claude-sonnet-5-5" },
+  { seatId: "claude", providerId: "cloudflare", modelId: "@cf/zai-org/glm-4.7-flash" },
   { seatId: "grok", providerId: "groq", modelId: "openai/gpt-oss-120b" },
-  { seatId: "judge", providerId: "openrouter", modelId: "recursive/flint-v1.1:free" }
+  { seatId: "judge", providerId: "cohere", modelId: "command-a-plus-05-2026" }
 ];
 
 const config = readRuntimeConfig();
