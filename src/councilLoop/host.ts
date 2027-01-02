@@ -114,6 +114,15 @@ export class CouncilLoopHost {
       let hasBlackboardEvents = false;
       const failedSeats = new Set<import("./types.js").CouncilLoopSeat>();
       for (const event of run.events) {
+        if (event.type === "council.loop.judge.branch.lifecycle") {
+          const status = event.payload.status;
+          const objective = event.payload.objective;
+          const reason = event.payload.reason;
+          if ((status === "pending_confirmation" || status === "confirmed" || status === "rejected")
+            && typeof objective === "string" && typeof reason === "string") {
+            snapshot = { ...snapshot, judgeBranch: { status, objective, reason } };
+          }
+        }
         if (event.type === "council.loop.blackboard.entry.recorded") {
           hasBlackboardEvents = true;
           const entry = event.payload.entry as import("./types.js").BlackboardEntry;

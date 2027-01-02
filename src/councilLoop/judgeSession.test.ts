@@ -52,6 +52,29 @@ test("a casual aside talks to the Judge, then a seat can challenge the injected 
   assert.equal(judgePrompts.some((prompt) => prompt.includes("public-facing intelligence")), true);
 });
 
+test("a Judge branch proposal persists its confirmation lifecycle and changes the deliberation objective only after explicit approval", async () => {
+  const bidPrompts: string[] = [];
+  let judgeCalls = 0;
+  const loop = new CouncilLoop(speaker(bidPrompts, [], () => undefined, (prompt) => {
+    if (!prompt.includes("public-facing intelligence")) return "Observing.";
+    judgeCalls += 1;
+    if (judgeCalls === 1) return [
+      "A separate cost branch would clarify the decision.",
+      '{"done":true,"inject":"Consider the cost separately.","decision":{"action":"redirect_branch","reason":"The cost question needs isolation.","confidence":0.9,"branchObjective":"Evaluate the cost independently","requiresUserConfirmation":true}}'
+    ].join("\n");
+    return "The branch is now confirmed.";
+  }));
+  await loop.start(QUESTION);
+  loop.receiveUser("Can you clarify the cost issue?");
+  await until(() => loop.judgeBranch?.status === "pending_confirmation");
+  assert.equal(loop.snapshot().judgeBranch?.objective, "Evaluate the cost independently");
+  assert.ok(bidPrompts.every((prompt) => prompt.includes(QUESTION)));
+  loop.receiveUser("yes");
+  await until(() => loop.judgeBranch?.status === "confirmed" && bidPrompts.some((prompt) => prompt.includes("Evaluate the cost independently")));
+  assert.ok(bidPrompts.some((prompt) => prompt.includes("Evaluate the cost independently")));
+  assert.equal(loop.snapshot().judgeBranch?.status, "confirmed");
+});
+
 test("a Judge failure is terminal and does not silently release the seats", async () => {
   let judgeCalls = 0;
   const loop = new CouncilLoop(speaker([], [], () => undefined, () => {

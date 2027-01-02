@@ -158,6 +158,7 @@ export const councilEventTypeSchema = z.enum([
   "council.loop.seat.failed",
   "council.loop.user.interjected",
   "council.loop.judge.decision",
+  "council.loop.judge.branch.lifecycle",
   "council.loop.completed",
   "council.loop.failed",
   ...collaborationEventTypeSchema.options
@@ -179,6 +180,17 @@ export const councilEventSchema = z.object({
       message: `Invalid payload for collaboration event type: ${event.type}`
     });
     return;
+  }
+
+  if (event.type === "council.loop.judge.branch.lifecycle") {
+    const status = event.payload.status;
+    const source = event.payload.source;
+    if ((status !== "pending_confirmation" && status !== "confirmed" && status !== "rejected")
+      || typeof event.payload.objective !== "string" || !event.payload.objective.trim()
+      || typeof event.payload.reason !== "string" || !event.payload.reason.trim()
+      || (source !== "judge_recommendation" && source !== "explicit_user_confirmation")) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["payload"], message: "Invalid Judge branch lifecycle event." });
+    }
   }
 
   if (event.type === "collaboration.negotiation.thread.opened") {

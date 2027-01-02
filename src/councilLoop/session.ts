@@ -34,6 +34,7 @@ export class CouncilLoop {
   scratch: Record<string, string> = {};
   judgeNotes: string[] = [];
   judgeDecision: JudgeDecision | null = null;
+  judgeBranch: { status: "pending_confirmation" | "confirmed" | "rejected"; objective: string; reason: string } | null = null;
   preferredNextSeat: CouncilLoopSeat | null = null;
   judgeMode: JudgeMode = "observing";
   dialogue: JudgeDialogueLine[] = [];
@@ -80,6 +81,7 @@ export class CouncilLoop {
       this.scratch = { ...(restored.scratch ?? {}) };
       this.judgeNotes = [...(restored.judgeNotes ?? [])];
       this.judgeDecision = restored.judgeDecision ?? null;
+      this.judgeBranch = restored.judgeBranch ? { ...restored.judgeBranch } : null;
       this.preferredNextSeat = restored.preferredNextSeat ?? null;
       this.dialogue = (restored.dialogue ?? []).map((line) => ({ ...line }));
       this.nextAside = this.dialogue.reduce((max, line) => {
@@ -126,6 +128,7 @@ export class CouncilLoop {
       scratch: { ...this.scratch },
       judgeNotes: [...this.judgeNotes],
       ...(this.judgeDecision ? { judgeDecision: structuredClone(this.judgeDecision) } : {}),
+      judgeBranch: this.judgeBranch ? { ...this.judgeBranch } : null,
       preferredNextSeat: this.preferredNextSeat,
       judgeMode: this.judgeMode,
       dialogue: this.dialogue.map((line) => ({ ...line })),
@@ -228,6 +231,7 @@ export class CouncilLoop {
   private async applyQueuedMessages(): Promise<void> {
     while (this.queuedUserMessages.length > 0) {
       const message = this.queuedUserMessages.shift()!;
+      if (this.judgeBranch?.status === "pending_confirmation") await this.resolveJudgeBranchConfirmation(message);
       const roundReset = this.clearRound("user_interjection");
       this.pendingBids = [];
       const turn: Turn = {
@@ -261,6 +265,23 @@ export class CouncilLoop {
       await this.persistCheckpoint();
       if (this.status !== "running") return;
     }
+  }
+
+  private deliberationObjective(): string {
+    return this.judgeBranch?.status === "confirmed" ? this.judgeBranch.objective : this.question;
+  }
+
+  private async resolveJudgeBranchConfirmation(message: string): Promise<void> {
+    if (!this.judgeBranch || this.judgeBranch.status !== "pending_confirmation") return;
+    const normalized = message.trim().toLowerCase().replace(/[.!]+$/g, "");
+    const accepted = /^(yes|yes please|confirm|confirmed|approve|approved|proceed with (the )?branch|take (the )?branch|let'?s take (the )?branch)$/.test(normalized);
+    const rejected = /^(no|no thanks|reject|rejected|decline|declined|do not take (the )?branch|don'?t take (the )?branch|stay on (the )?original (question|objective))$/.test(normalized);
+    if (!accepted && !rejected) return;
+    this.judgeBranch = { ...this.judgeBranch, status: accepted ? "confirmed" : "rejected" };
+    await this.recordEvent("council.loop.judge.branch.lifecycle", { ...this.judgeBranch, source: "explicit_user_confirmation", userMessage: message });
+    await this.project({ seat: "judge", text: accepted
+      ? "User confirmed the proposed deliberation branch: " + this.judgeBranch.objective + ". This changes discussion scope only; it does not authorize external actions, workflow execution, or repository writes."
+      : "User rejected the proposed deliberation branch: " + this.judgeBranch.objective + ". Retain the original objective unless materially new evidence warrants another proposal.", references: ["judge-branch-lifecycle"] });
   }
 
   abandon(): void {
@@ -387,7 +408,7 @@ export class CouncilLoop {
         const epoch = this.debateEpoch;
         raw = await this.ask(
           selected.bid.seat,
-          speakingPrompt(this.question, selected.bid, this.blackboard, this.scratch[selected.bid.seat] ?? "")
+          speakingPrompt(this.deliberationObjective(), selected.bid, this.blackboard, this.scratch[selected.bid.seat] ?? "")
         );
         if (this.status !== "running") return;
         if (!raw && (this.readMode() === "conversing" || this.releasing || this.judgeGeneration !== generation)) {
@@ -479,7 +500,7 @@ export class CouncilLoop {
   private async collectBids(seats: readonly CouncilLoopSeat[]): Promise<Bid[]> {
     const generation = this.judgeGeneration;
     const results = await Promise.all(seats.map(async (seat) => {
-      const bidRaw = await this.ask(seat, bidPrompt(this.question, this.blackboard, this.round));
+      const bidRaw = await this.ask(seat, bidPrompt(this.deliberationObjective(), this.blackboard, this.round));
       return bidRaw ? coerceBidReply(parseBid(bidRaw, seat), this.knownTurns()) : null;
     }));
     const bids = results.filter((bid): bid is Bid => bid !== null);
@@ -556,7 +577,7 @@ export class CouncilLoop {
       await recordJudgeCall("started");
       let raw: string;
       try {
-        raw = await this.speaker.judge(judgePrompt(this.question, this.blackboard, this.transcript, this.pendingBids, this.judgeNotes));
+        raw = await this.speaker.judge(judgePrompt(this.question, this.blackboard, this.transcript, this.pendingBids, this.judgeNotes, this.judgeBranch));
       } catch (error) {
         await recordJudgeCall("failed", { error });
         throw error;
@@ -777,6 +798,7 @@ export class CouncilLoop {
     try {
       await this.say("user", message);
       await this.project({ seat: "user", text: message, references: ["judge-dialogue"] });
+      if (this.judgeBranch?.status === "pending_confirmation") await this.resolveJudgeBranchConfirmation(message);
       this.abortActive("Counsil paused for the Judge.");
       await this.persistCheckpoint();
       if (generation === this.judgeGeneration && this.judgeMode === "conversing") await this.replyAside(message, generation);
@@ -834,7 +856,11 @@ export class CouncilLoop {
     if (lastJudge) await this.project({ seat: "judge", text: lastJudge.text, references: ["judge-dialogue", ...(lastUser ? [lastUser.id] : [])] });
     const note = inject.trim();
     if (note && !/^empty$/i.test(note)) await this.project({ seat: "judge", text: note, references: ["judge-handoff"] });
-    if (decision?.action === "redirect_branch" && decision.branchObjective) this.project({ seat: "judge", text: "Proposed branch (confirmation required): " + decision.branchObjective + " — " + decision.reason, references: ["judge-decision"] });
+    if (decision?.action === "redirect_branch" && decision.branchObjective && (!this.judgeBranch || (this.judgeBranch.status === "rejected" && this.judgeBranch.objective !== decision.branchObjective))) {
+      this.judgeBranch = { status: "pending_confirmation", objective: decision.branchObjective, reason: decision.reason };
+      await this.recordEvent("council.loop.judge.branch.lifecycle", { ...this.judgeBranch, source: "judge_recommendation" });
+      await this.project({ seat: "judge", text: "Proposed branch (confirmation required): " + decision.branchObjective + " — " + decision.reason, references: ["judge-decision"] });
+    }
     else if (decision?.action === "request_workflow" && decision.workflow && decision.workflowObjective) this.project({ seat: "judge", text: "Proposed workflow (not activated; confirmation and adapter validation required): " + decision.workflow + " — " + decision.workflowObjective + " — " + decision.reason, references: ["judge-decision"] });
     await this.clearRound("judge_release");
     this.pendingBids = [];

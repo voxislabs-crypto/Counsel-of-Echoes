@@ -94,7 +94,7 @@ export function judgeConversationPrompt(
     "The inject field must preserve any new fact, correction, question, or direction the seats need to consider. Do not use it to decide a verdict or speak for the seats."
   ].join("\n");
 }
-export function judgePrompt(question: string, blackboard: BlackboardEntry[], transcript: Turn[], pendingBids: Bid[] = [], judgeNotes: string[] = []): string {
+export function judgePrompt(question: string, blackboard: BlackboardEntry[], transcript: Turn[], pendingBids: Bid[] = [], judgeNotes: string[] = [], judgeBranch: { status: "pending_confirmation" | "confirmed" | "rejected"; objective: string; reason: string } | null = null): string {
   const bids = pendingBids.length
     ? pendingBids.map((bid) => bid.seat + ": " + bid.move + ", urgency " + bid.urgency + ", replyTo " + bid.replyTo + " — " + bid.why).join("\n")
     : "(no usable pending bids)";
@@ -108,6 +108,8 @@ export function judgePrompt(question: string, blackboard: BlackboardEntry[], tra
     "FULL TRANSCRIPT:", renderTranscript(transcript),
     "CURRENT BIDS:", bids,
     "PRIOR JUDGE OBSERVATIONS:", judgeNotes.length ? judgeNotes.join("\n") : "(none)",
+    "BRANCH CONFIRMATION LIFECYCLE:", judgeBranch ? JSON.stringify(judgeBranch) : "(no branch proposal)",
+    "If a branch is pending_confirmation, do not propose another branch; wait for explicit user confirmation or rejection. If confirmed, treat it as an accepted discussion direction and do not ask for confirmation again. Confirmation changes deliberation scope only and never authorizes external actions or workflow execution. If rejected, do not repeat the same branch unless materially new evidence changes the rationale.",
     "Return one or two sentences of observation followed by one JSON object with done:false, inject, and a validated decision object.",
     '{ "done": false, "inject": "", "decision": { "action": "continue_deliberation|redirect_branch|request_workflow|ask_user|conclude", "reason": "...", "confidence": 0.0, "targetSeat": null, "branchObjective": null, "workflow": null, "workflowObjective": null, "requiresUserConfirmation": true } }',
     "For continue_deliberation, targetSeat may name only one seat present in CURRENT BIDS; otherwise leave it null.",

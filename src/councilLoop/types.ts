@@ -96,6 +96,8 @@ export type LoopSnapshot = {
   judgeNotes?: string[];
   /** Latest validated Judge control recommendation. Recommendations never grant execution authority. */
   judgeDecision?: JudgeDecision;
+  /** Durable user-confirmation lifecycle for Judge-proposed branches. */
+  judgeBranch?: { status: "pending_confirmation" | "confirmed" | "rejected"; objective: string; reason: string } | null;
   preferredNextSeat?: CouncilLoopSeat | null;
   /** observing: silent except the end report. conversing: the user is talking to the Judge and the seats are frozen. */
   judgeMode?: JudgeMode;
