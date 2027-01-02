@@ -13,7 +13,8 @@ test("the initial Judge observation receives real bids and recorded provider tel
   const loop = new CouncilLoop({
     async complete(seat, prompt) {
       if (prompt.includes("short opening")) return "text: Opening from " + seat + ".\nstance: hold\nconfidence: 60";
-      if (prompt.includes("Submit a bid only.")) return JSON.stringify({ move: "extend", replyTo: "question", urgency: 5, why: "Continue the evidence review." });
+      if (prompt.includes("Submit a bid only.")) return JSON.stringify({ move: seat === "model_b" ? "concede" : "extend", replyTo: "question", urgency: 5, why: "Continue the evidence review." });
+      if (prompt.includes("You have the floor.")) return "text: The evidence review is complete.\nstance: hold\nconfidence: 75";
       return "Points of agreement: The evidence is bounded.\nRemaining differences: None.\nUnresolved objections or open branches: None.\nWhat would be required to settle them: None.\nWant to keep going?";
     },
     async judge(prompt) {
@@ -24,10 +25,11 @@ test("the initial Judge observation receives real bids and recorded provider tel
     }
   }, "initial-bids-and-telemetry", async (type) => { events.push(type); });
 
-  await loop.start(QUESTION);
+  const boundedQuestion = "Run a strictly bounded acceptance test with exactly one non-opening speaking turn. After those stages, the Judge MUST conclude.";
+  await loop.start(boundedQuestion);
   const initialJudgePrompt = judgePrompts[0] ?? "";
   assert.match(initialJudgePrompt, /CURRENT BIDS:\nmodel_a: extend/);
-  assert.match(initialJudgePrompt, /model_b: extend/);
+  assert.match(initialJudgePrompt, /model_b: concede/);
   assert.match(initialJudgePrompt, /model_c: extend/);
   assert.match(initialJudgePrompt, /RECORDED PROVIDER CALL TELEMETRY/);
   assert.match(initialJudgePrompt, /BOUNDED STOPPING RULE/);
@@ -36,6 +38,9 @@ test("the initial Judge observation receives real bids and recorded provider tel
   assert.match(initialJudgePrompt, /contrarian \| unresolved\/unresolved \| completed/);
   assert.match(initialJudgePrompt, /catalyst \| unresolved\/unresolved \| completed/);
   assert.ok(events.indexOf("collaboration.council.orchestration.bids.recorded") < events.indexOf("council.loop.judge.decision"));
+  assert.match(judgePrompts[1] ?? "", /nonOpeningTurns=1/);
+  assert.match(judgePrompts[1] ?? "", /RUN COMPLETION RULE/);
+  assert.match(judgePrompts[1] ?? "", /HOST BOUNDARY STATUS: SATISFIED/);
 });
 
 test("a casual aside talks to the Judge, then a seat can challenge the injected note", async () => {

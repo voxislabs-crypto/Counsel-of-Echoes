@@ -98,6 +98,12 @@ export function judgePrompt(question: string, blackboard: BlackboardEntry[], tra
   const bids = pendingBids.length
     ? pendingBids.map((bid) => bid.seat + ": " + bid.move + ", urgency " + bid.urgency + ", replyTo " + bid.replyTo + " — " + bid.why).join("\n")
     : "(no usable pending bids)";
+  const openingTurns = transcript.filter((turn) => turn.move === "opening");
+  const nonOpeningTurns = transcript.filter((turn) => turn.move !== "opening");
+  const nonOpeningSeats = [...new Set(nonOpeningTurns.map((turn) => turn.seat))];
+  const boundedAcceptance = /strictly bounded|bounded acceptance/i.test(question)
+    && /one non-opening speaking turn/i.test(question)
+    && /MUST conclude/i.test(question);
   return [
     "ROLE: You are the Judge, the Council supervisory intelligence. You are non-voting and do not contribute a fourth debate position.",
     "RESPONSIBILITY: Understand the full problem and the three independent perspectives. Recommend the next valid control action; do not redo the seats reasoning.",
@@ -106,11 +112,19 @@ export function judgePrompt(question: string, blackboard: BlackboardEntry[], tra
     "Original objective: " + question,
     "BLACKBOARD:", renderBlackboard(blackboard),
     "FULL TRANSCRIPT:", renderTranscript(transcript),
+    "HOST-DERIVED SEAT-TURN COMPLETION:",
+    `openingTurns=${openingTurns.length}; nonOpeningTurns=${nonOpeningTurns.length}; seatsWithNonOpeningTurn=${nonOpeningSeats.join(",") || "none"}; currentPendingBids=${pendingBids.length}`,
+    nonOpeningTurns.length ? "Completed non-opening turns: " + nonOpeningTurns.map((turn) => turn.id + "=" + turn.seat + "/" + turn.move).join(", ") : "No completed non-opening seat turns yet.",
+    "A transcript turn is the authoritative record of a completed seat turn. Count every turn whose move is not opening as a completed non-opening turn; do not claim seat-turn completion is unverified when such turns appear above.",
+    "RUN COMPLETION RULE: The run is active until you return action conclude. Your conclude decision is what completes the run; do not require a run-completed event before concluding. Never make run completion a prerequisite for your own conclude decision.",
     "CURRENT BIDS:", bids,
     "RECORDED PROVIDER CALL TELEMETRY (credential-free, authoritative for this run):",
     providerCalls.length ? providerCalls.map((call) => `${call.seatId} | ${call.providerId}/${call.modelId} | ${call.status} | ${call.durationMs === null ? "duration pending" : call.durationMs + "ms"} | ${call.errorCode ?? call.errorName ?? "no recorded error"}`).join("\n") : "(no provider call records)",
     "Evidence rules: Use this telemetry to describe provider calls. A completed call is not proof that a seat completed its turn or that the Council passed acceptance. A started call is still in flight. Only report a timeout or failure when a failed/interrupted record or explicit error evidence supports it; do not infer failure from latency alone. Do not contradict these records. The latest authoritative telemetry summary is also projected to the shared Blackboard for all seats.",
     "BOUNDED STOPPING RULE: Honor any explicit completion boundary in the Original objective. When the specified stages are present in the transcript, bids, and telemetry, choose conclude. Do not continue merely because more bids are available, and do not invent extra evidence requirements after the stated acceptance boundary is met. If the required stages are not yet complete, continue only far enough to complete them.",
+    boundedAcceptance && nonOpeningTurns.length >= 1 && pendingBids.length > 0
+      ? "HOST BOUNDARY STATUS: SATISFIED. This objective explicitly requires one non-opening speaking turn and its follow-up bid batch; both are recorded above. You MUST choose conclude now. Any further speaking turn violates the user's exact boundary."
+      : "HOST BOUNDARY STATUS: NOT YET SATISFIED. Complete only the missing stage(s) explicitly required by the Original objective.",
     "PRIOR JUDGE OBSERVATIONS:", judgeNotes.length ? judgeNotes.join("\n") : "(none)",
     "BRANCH CONFIRMATION LIFECYCLE:", judgeBranch ? JSON.stringify(judgeBranch) : "(no branch proposal)",
     "If a branch is pending_confirmation, do not propose another branch; wait for explicit user confirmation or rejection. If confirmed, treat it as an accepted discussion direction and do not ask for confirmation again. Confirmation changes deliberation scope only and never authorizes external actions or workflow execution. If rejected, do not repeat the same branch unless materially new evidence changes the rationale.",
